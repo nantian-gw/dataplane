@@ -21,19 +21,26 @@ fn policy_rate_limit_scope_key(
     }
 }
 
-fn security_policy_rate_limit_key(
+fn security_policy_rate_limit_scope_key(
     route: &SelectedHttpRoute,
-    session: &Session,
     rule: &ntgw_ir::RateLimitRule,
-    rule_index: usize,
 ) -> String {
-    let scope_key = policy_rate_limit_scope_key(
+    policy_rate_limit_scope_key(
         &rule.scope.to_ascii_lowercase(),
         &route.route_namespace,
         &route.listener_name,
         &route.route_name,
         route.backend_name.as_deref(),
-    );
+    )
+}
+
+fn security_policy_rate_limit_key(
+    route: &SelectedHttpRoute,
+    session: &Session,
+    rule: &ntgw_ir::RateLimitRule,
+    rule_index: usize,
+    scope_key: &str,
+) -> String {
     let key_type = rule.key_type.to_ascii_lowercase();
     let client_key = if key_type == "header" {
         session
@@ -443,7 +450,12 @@ impl GatewayProxy {
             .rate_limit
             .iter()
             .enumerate()
-            .map(|(index, rule)| security_policy_rate_limit_key(route, session, rule, index))
+            .map(|(index, rule)| {
+                let scope_key = security_policy_rate_limit_scope_key(route, rule);
+                let group = format!("{scope_key}:{index}");
+                let key = security_policy_rate_limit_key(route, session, rule, index, &scope_key);
+                (group, key)
+            })
             .collect::<Vec<_>>();
         // Security-policy rate limits do not implement queueing; both reject and
         // queue actions reject the request once every configured bucket is checked.
@@ -451,11 +463,14 @@ impl GatewayProxy {
             .rate_limit
             .iter()
             .zip(keys.iter())
-            .map(|(rule, key)| ntgw_observability::HttpPolicyRateLimitRule {
-                key,
-                requests_per_second: rule.requests_per_second,
-                burst: rule.burst,
-            })
+            .map(
+                |(rule, (group, key))| ntgw_observability::HttpPolicyRateLimitRule {
+                    group,
+                    key,
+                    requests_per_second: rule.requests_per_second,
+                    burst: rule.burst,
+                },
+            )
             .collect::<Vec<_>>();
         if !self.rate_limit.try_acquire_policy(&rules) {
             cache_selected_http_route_context(ctx, &self.access_log, route);

@@ -86,9 +86,6 @@ async fn handle_security_policy(
     route: &SelectedHttpRoute,
     filter_request: &ntgw_ir::RequestMeta,
 ) -> pingora::Result<bool> {
-    if cors::handle_cors_preflight(proxy, session, ctx, route, filter_request).await? {
-        return Ok(true);
-    }
     if !proxy
         .try_rate_limit_security_policy(session, ctx, route)
         .await?
@@ -96,6 +93,9 @@ async fn handle_security_policy(
         return Ok(true);
     }
     if ip_filter::handle_ip_filter(proxy, session, ctx, route).await? {
+        return Ok(true);
+    }
+    if cors::handle_cors_preflight(proxy, session, ctx, route, filter_request).await? {
         return Ok(true);
     }
     if oidc::handle_oidc(proxy, session, ctx, route).await? {

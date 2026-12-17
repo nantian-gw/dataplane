@@ -439,3 +439,73 @@ async fn route_rate_limit_security_policy_isolates_header_keys() {
     stop_server(server);
     backend.await.expect("backend task");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn route_less_listener_ip_deny_security_policy_rejects_request() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener
+        .local_addr()
+        .expect("backend addr")
+        .port();
+    let gateway_port = free_tcp_port();
+    let shared = Snapshot::shared();
+    shared.store(Arc::new(Snapshot {
+        listeners: vec![Listener {
+            name: "default/gw/http".to_string(),
+            address: "127.0.0.1".to_string(),
+            addresses: vec!["127.0.0.1".to_string()],
+            port: gateway_port as u32,
+            protocol: "LISTENER_PROTOCOL_HTTP".to_string(),
+            attached_routes: Vec::new(),
+            security_policy: Some(ntgw_ir::SecurityPolicyConfig {
+                ip: Some(ntgw_ir::SecurityIpConfig {
+                    allow_cidrs: Vec::new(),
+                    deny_cidrs: vec!["127.0.0.0/8".to_string()],
+                }),
+                ..ntgw_ir::SecurityPolicyConfig::default()
+            }),
+            ..Listener::default()
+        }],
+        http_routes: Vec::new(),
+        backends: vec![BackendCluster {
+            ai_service: None,
+            token_policy: None,
+            name: format!("backend:{backend_port}"),
+            namespace: "default".to_string(),
+            protocol: "HTTP".to_string(),
+            endpoints: vec![BackendEndpoint {
+                address: "127.0.0.1".to_string(),
+                port: backend_port as u32,
+                healthy: true,
+            }],
+            wasm_plugin: None,
+            circuit_breaker: None,
+            security_policy: None,
+        }],
+        ..Snapshot::default()
+    }));
+    let mut snapshot = (**shared.load()).clone();
+    snapshot.rebuild_runtime_indexes();
+    shared.store(Arc::new(snapshot));
+
+    let (gateway_port, server) = start_security_policy_gateway(&shared).await;
+    wait_for_listener(gateway_port).await;
+
+    let mut client = TcpStream::connect(("127.0.0.1", gateway_port))
+        .await
+        .expect("connect gateway");
+    client
+        .write_all(b"GET /any HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write request");
+    let response = read_http_response(&mut client).await.expect("response");
+    assert!(
+        response.starts_with("HTTP/1.1 403"),
+        "expected 403 for route-less request, got: {response}"
+    );
+    stop_server(server);
+    assert_backend_not_contacted(backend_listener).await;
+}

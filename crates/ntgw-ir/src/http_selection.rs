@@ -100,6 +100,36 @@ pub(super) fn listener_security_policy_for_request(
     })
 }
 
+pub(super) fn route_less_fallback_security_policy(
+    snapshot: &Snapshot,
+    request: &RequestMeta,
+    backend_policy: Option<&crate::SecurityPolicyConfig>,
+) -> Option<(String, String, crate::SecurityPolicyConfig)> {
+    let kind = if is_grpc_request(request) {
+        ListenerKind::Grpc
+    } else {
+        ListenerKind::Http
+    };
+    let matched = matched_listeners(snapshot, request.host.as_deref(), request.port, kind);
+    for item in matched.listeners {
+        if item.listener.security_policy.is_none() && backend_policy.is_none() {
+            continue;
+        }
+        if let Some(policy) = selection::resolve_security_policy(
+            None,
+            item.listener.security_policy.as_ref(),
+            backend_policy,
+        ) {
+            return Some((
+                item.listener.name.clone(),
+                item.listener.protocol.clone(),
+                policy,
+            ));
+        }
+    }
+    backend_policy.map(|policy| (String::new(), String::new(), policy.clone()))
+}
+
 pub(super) fn resolve_security_policy_for_listener(
     listener: Option<&crate::SecurityPolicyConfig>,
     backend: Option<&crate::SecurityPolicyConfig>,

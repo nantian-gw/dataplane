@@ -89,12 +89,13 @@ pub struct HttpRateLimitSnapshot {
     pub rejected_backend_by_name: BTreeMap<String, u64>,
 }
 
-const POLICY_RATE_LIMIT_MAX_BUCKETS: usize = 4_096;
+const POLICY_RATE_LIMIT_MAX_BUCKETS_PER_GROUP: usize = 4_096;
 const POLICY_RATE_LIMIT_IDLE_TTL: Duration = Duration::from_secs(300);
 const POLICY_RATE_LIMIT_PRUNE_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy)]
 pub struct HttpPolicyRateLimitRule<'a> {
+    pub group: &'a str,
     pub key: &'a str,
     pub requests_per_second: u32,
     pub burst: u32,
@@ -108,8 +109,24 @@ struct PolicyRateLimitBucket {
 
 #[derive(Debug, Clone, Default)]
 struct PolicyRateLimitState {
-    buckets: HashMap<String, PolicyRateLimitBucket>,
+    groups: HashMap<String, HashMap<String, PolicyRateLimitBucket>>,
     last_prune: Option<Instant>,
+}
+
+impl PolicyRateLimitState {
+    fn prune_expired(&mut self, now: Instant) {
+        self.groups.retain(|_, buckets| {
+            buckets.retain(|_, bucket| {
+                now.saturating_duration_since(bucket.last_refill) < POLICY_RATE_LIMIT_IDLE_TTL
+            });
+            !buckets.is_empty()
+        });
+    }
+
+    #[cfg(test)]
+    fn bucket_count(&self) -> usize {
+        self.groups.values().map(HashMap::len).sum()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -125,11 +142,9 @@ impl PolicyRateLimitController {
         let mut state = self.state.lock();
         let prune = state.last_prune.is_none_or(|last| {
             now.saturating_duration_since(last) >= POLICY_RATE_LIMIT_PRUNE_INTERVAL
-        }) || state.buckets.len() >= POLICY_RATE_LIMIT_MAX_BUCKETS;
+        });
         if prune {
-            state.buckets.retain(|_, bucket| {
-                now.saturating_duration_since(bucket.last_refill) < POLICY_RATE_LIMIT_IDLE_TTL
-            });
+            state.prune_expired(now);
             state.last_prune = Some(now);
         }
 
@@ -144,8 +159,9 @@ impl PolicyRateLimitController {
                 continue;
             }
             let (mut tokens, last_refill) = state
-                .buckets
-                .get(rule.key)
+                .groups
+                .get(rule.group)
+                .and_then(|buckets| buckets.get(rule.key))
                 .map(|bucket| (bucket.tokens, bucket.last_refill))
                 .unwrap_or((f64::from(burst), now));
             let elapsed = now.saturating_duration_since(last_refill).as_secs_f64();
@@ -153,21 +169,49 @@ impl PolicyRateLimitController {
             if tokens < 1.0 {
                 return false;
             }
-            pending.push((rule.key, tokens - 1.0, now));
+            pending.push((rule.group, rule.key, tokens - 1.0, now));
         }
 
-        for (key, tokens, last_refill) in pending {
-            if !state.buckets.contains_key(key)
-                && state.buckets.len() >= POLICY_RATE_LIMIT_MAX_BUCKETS
-                && let Some(oldest) = state
-                    .buckets
-                    .iter()
-                    .min_by(|left, right| left.1.last_refill.cmp(&right.1.last_refill))
-                    .map(|(key, _)| key.clone())
-            {
-                state.buckets.remove(&oldest);
+        // A full group first drops only its own expired buckets; when it is
+        // still full the request is rejected rather than evicting active
+        // buckets (which would reset rate-limit state).
+        let full_groups = pending
+            .iter()
+            .filter(|(group, key, _, _)| {
+                state.groups.get(*group).is_some_and(|buckets| {
+                    buckets.len() >= POLICY_RATE_LIMIT_MAX_BUCKETS_PER_GROUP
+                        && !buckets.contains_key(*key)
+                })
+            })
+            .map(|(group, _, _, _)| *group)
+            .collect::<Vec<_>>();
+        for group in full_groups {
+            if let Some(buckets) = state.groups.get_mut(group) {
+                buckets.retain(|_, bucket| {
+                    now.saturating_duration_since(bucket.last_refill) < POLICY_RATE_LIMIT_IDLE_TTL
+                });
             }
-            state.buckets.insert(
+        }
+
+        let mut additions: HashMap<&str, usize> = HashMap::new();
+        for (group, key, _, _) in &pending {
+            let exists = state
+                .groups
+                .get(*group)
+                .is_some_and(|buckets| buckets.contains_key(*key));
+            if exists {
+                continue;
+            }
+            let added = additions.entry(*group).or_insert(0);
+            let count = state.groups.get(*group).map_or(0, HashMap::len);
+            if count + *added >= POLICY_RATE_LIMIT_MAX_BUCKETS_PER_GROUP {
+                return false;
+            }
+            *added += 1;
+        }
+
+        for (group, key, tokens, last_refill) in pending {
+            state.groups.entry(group.to_string()).or_default().insert(
                 key.to_string(),
                 PolicyRateLimitBucket {
                     tokens,
