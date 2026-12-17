@@ -69,6 +69,7 @@ pub(crate) struct ReloadTargets {
 
 #[tracing::instrument(skip_all)]
 pub(crate) fn build_config_snapshot(cfg: &DataPlaneConfig) -> Result<ConfigSnapshot> {
+    cfg.admin_auth.resolve_bearer_token()?;
     let session_persistence =
         if let Some(shared_secret) = cfg.session_persistence.resolve_shared_secret() {
             SessionPersistenceOptions::build(Some(shared_secret), None)?

@@ -1,4 +1,4 @@
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow};
@@ -18,38 +18,85 @@ const ADMIN_BEARER_TOKEN_REFRESH_INTERVAL: Duration = Duration::ZERO;
 #[derive(Clone)]
 pub(crate) struct AdminAuth {
     config: Arc<RwLock<AdminRuntimeConfig>>,
+    token_file: Arc<Mutex<Option<TokenFileCache>>>,
+}
+
+struct TokenFileCache {
+    path: String,
+    file: ReloadingFile<Arc<str>>,
+    last_good: Option<Arc<str>>,
+}
+
+enum BearerTokenResolution {
+    NotConfigured,
+    Token(Arc<str>),
+    Unavailable,
 }
 
 impl AdminAuth {
     pub(crate) fn new(config: Arc<RwLock<AdminRuntimeConfig>>) -> Self {
-        Self { config }
+        Self {
+            config,
+            token_file: Arc::new(Mutex::new(None)),
+        }
     }
 
-    fn resolve_bearer_token(&self) -> Option<Arc<str>> {
+    fn resolve_bearer_token(&self) -> BearerTokenResolution {
         let config = self.config.read().clone();
 
-        let bearer_token_file = config
-            .admin_bearer_token_file
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                ReloadingFile::new_lazy(
-                    PathBuf::from(value),
-                    ADMIN_BEARER_TOKEN_REFRESH_INTERVAL,
-                    parse_admin_bearer_token,
-                )
-            });
-        if let Some(token_file) = bearer_token_file.as_ref() {
-            return token_file.load().ok();
+        if let Some(path) = trimmed_non_empty(config.admin_bearer_token_file.as_deref()) {
+            return self.resolve_token_file(path);
         }
 
-        config
-            .admin_bearer_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(Arc::<str>::from)
+        match trimmed_non_empty(config.admin_bearer_token.as_deref()) {
+            Some(token) => BearerTokenResolution::Token(Arc::<str>::from(token)),
+            None => BearerTokenResolution::NotConfigured,
+        }
+    }
+
+    fn resolve_token_file(&self, path: &str) -> BearerTokenResolution {
+        let mut guard = self.token_file.lock();
+        if guard
+            .as_ref()
+            .is_none_or(|cache| cache.path.as_str() != path)
+        {
+            *guard = Some(TokenFileCache {
+                path: path.to_string(),
+                file: ReloadingFile::new_lazy(
+                    PathBuf::from(path),
+                    ADMIN_BEARER_TOKEN_REFRESH_INTERVAL,
+                    parse_admin_bearer_token,
+                ),
+                last_good: None,
+            });
+        }
+        let Some(cache) = guard.as_mut() else {
+            return BearerTokenResolution::Unavailable;
+        };
+
+        match cache.file.load() {
+            Ok(token) => {
+                cache.last_good = Some(token.clone());
+                BearerTokenResolution::Token(token)
+            }
+            Err(err) => {
+                if let Some(token) = cache.last_good.clone() {
+                    tracing::warn!(
+                        path = %path,
+                        error = %err,
+                        "failed to reload admin bearer token file; keeping last known good token"
+                    );
+                    BearerTokenResolution::Token(token)
+                } else {
+                    tracing::error!(
+                        path = %path,
+                        error = %err,
+                        "failed to load admin bearer token file; admin API is unavailable"
+                    );
+                    BearerTokenResolution::Unavailable
+                }
+            }
+        }
     }
 }
 
@@ -58,8 +105,10 @@ pub(crate) async fn require_bearer_auth(
     request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    let Some(expected) = auth.resolve_bearer_token() else {
-        return next.run(request).await;
+    let expected = match auth.resolve_bearer_token() {
+        BearerTokenResolution::NotConfigured => return next.run(request).await,
+        BearerTokenResolution::Token(expected) => expected,
+        BearerTokenResolution::Unavailable => return unavailable_response(),
     };
     let authorized = request
         .headers()
@@ -98,11 +147,31 @@ fn unauthorized_response() -> Response {
     response
 }
 
+fn unavailable_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "admin authentication unavailable",
+    )
+        .into_response()
+}
+
+fn trimmed_non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
 fn parse_admin_bearer_token(bytes: &[u8]) -> Result<Arc<str>> {
     let raw = std::str::from_utf8(bytes)?;
     let token = raw.trim();
     if token.is_empty() {
         return Err(anyhow!("admin bearer token file is empty"));
     }
+    #[cfg(test)]
+    if token.starts_with("cache-count-") {
+        TOKEN_FILE_PARSE_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     Ok(Arc::<str>::from(token))
 }
+
+#[cfg(test)]
+pub(crate) static TOKEN_FILE_PARSE_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
