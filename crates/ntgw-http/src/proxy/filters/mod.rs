@@ -92,6 +92,9 @@ async fn handle_security_policy(
     {
         return Ok(true);
     }
+    if ctx.rate_limit_applied {
+        proxy.rate_limit.observe_allow();
+    }
     if ip_filter::handle_ip_filter(proxy, session, ctx, route).await? {
         return Ok(true);
     }
@@ -503,9 +506,6 @@ pub(crate) async fn do_request_filter(
         {
             return Ok(true);
         }
-        if ctx.rate_limit_applied {
-            proxy.rate_limit.observe_allow();
-        }
         ensure_supported_filters(&selected.filters)?;
         {
             let security_route = security_route_view_from_selected(&selected);
@@ -616,9 +616,6 @@ pub(crate) async fn do_request_filter(
                 cache_selected_backend_ref(ctx, &selected, proxy.access_log.enabled);
                 return Err(missing_frontend_client_certificate_error(ctx));
             }
-            if ctx.rate_limit_applied {
-                proxy.rate_limit.observe_allow();
-            }
             ensure_supported_filters(&selected.filters)?;
             {
                 let security_route = security_route_view_from_selected(&selected);
@@ -704,9 +701,6 @@ pub(crate) async fn do_request_filter(
             }
             return Ok(false);
         }
-        if ctx.rate_limit_applied {
-            proxy.rate_limit.observe_allow();
-        }
         if let Some((listener_name, listener_protocol, policy)) = ctx
             .cached_snapshot(proxy)
             .listener_security_policy_for_request(&request)
@@ -725,6 +719,8 @@ pub(crate) async fn do_request_filter(
             {
                 return Ok(true);
             }
+        } else if ctx.rate_limit_applied {
+            proxy.rate_limit.observe_allow();
         }
         assign_ctx_string(&mut ctx.response_flags, "NR");
         ctx.local_response_traffic_topology = proxy.unmatched_traffic_topology.clone();
@@ -780,9 +776,6 @@ pub(crate) async fn do_request_filter(
         .await?
     {
         return Ok(true);
-    }
-    if ctx.rate_limit_applied {
-        proxy.rate_limit.observe_allow();
     }
 
     record_request_span(ctx);

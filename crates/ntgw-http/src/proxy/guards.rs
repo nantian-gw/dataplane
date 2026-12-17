@@ -9,7 +9,10 @@ fn policy_rate_limit_scope_key(
 ) -> String {
     match scope {
         "global" => "global".to_string(),
-        "listener" if !listener_name.is_empty() => format!("listener:{listener_name}"),
+        "listener" => match listener_name.trim() {
+            "" => "listener:unresolved".to_string(),
+            name => format!("listener:{name}"),
+        },
         "route" => format!("route:{namespace}:{route_name}"),
         "backend" => match backend_name.filter(|name| !name.is_empty()) {
             Some(name) => format!("backend:{name}"),
@@ -542,6 +545,18 @@ mod tests {
         assert_eq!(
             policy_rate_limit_scope_key("global", "alpha", "gw/http", "", None),
             "global"
+        );
+    }
+
+    #[test]
+    fn listener_scope_uses_explicit_fallback_when_listener_is_missing() {
+        assert_eq!(
+            policy_rate_limit_scope_key("listener", "tenant-b", "", "orders", None),
+            "listener:unresolved"
+        );
+        assert_eq!(
+            policy_rate_limit_scope_key("listener", "tenant-c", "", "checkout", None),
+            "listener:unresolved"
         );
     }
 

@@ -154,6 +154,7 @@ pub(super) fn security_policy_from_proto(
     let mut out = SecurityPolicyConfig::default();
     if let Some(authn) = proto.authn {
         let mut a = SecurityAuthNConfig::default();
+        // The current IR models a single JWT issuer; additional issuers are ignored.
         if let Some(jwt) = authn.jwt
             && let Some(issuer) = jwt.issuers.into_iter().next()
         {
