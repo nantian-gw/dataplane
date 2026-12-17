@@ -3,6 +3,11 @@
 # (prometheus 0.14, jsonwebtoken 10, pingora/pingora-cache 0.9.1); wasmtime 46
 # still awaits the patched upgrade tracked separately.
 ignore = [
+    # RUSTSEC-2024-0388: derivative 2.2.0 is unmaintained.
+    # Transitive: pingora-core 0.9.1→derivative 2.2.0 (proc-macro only, no runtime impact).
+    # Keep until pingora-core drops derivative upstream.
+    "RUSTSEC-2024-0388",
+
     # RUSTSEC-2023-0071: rsa 0.9.10 — Marvin Attack timing side-channel.
     # Dev-only dependency of ntgw-http (used in tests only, not in production).
     # Latest stable: 0.9.10. 0.10.0-rc.18 is pre-release only.
@@ -15,8 +20,8 @@ ignore = [
 #       the workspace uses prometheus 0.14.0→protobuf 3.7.2.
 #   RUSTSEC-2025-0069: daemonize 0.5.0 unmaintained.
 #     → FIXED: Pingora 0.9.1 replaced daemonize with daemonix.
-#   RUSTSEC-2024-0388: derivative 2.2.0 unmaintained (transitive via pingora-core 0.9.1).
-#     → No longer ignored; this informational advisory is not reported by `cargo deny`.
+#   RUSTSEC-2024-0388: derivative 2.2.0 unmaintained.
+#     → KEPT: still transitive via pingora-core 0.9.1; ignore retained above until upstream removes it.
 #   RUSTSEC-2026-0222: wasmtime 44.0.3 stores mix type indices between engines.
 #     → FIXED: wasmtime upgraded to 46.0.3 (>=46.0.2 patched).
 #   RUSTSEC-2026-0268 / RUSTSEC-2026-0269: wasmtime 46.0.2 vulnerabilities.

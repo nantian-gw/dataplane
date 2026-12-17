@@ -565,7 +565,7 @@ if !ctx.method.eq_ignore_ascii_case("GET") && !ctx.method.eq_ignore_ascii_case("
 - 对 `cargo audit` 可配置只做 advisory 检查，或接受网络不稳定导致的非强制 job。
 - 发布容器时增加 Trivy/Grype 扫描和 SBOM。
 - 跟踪 Pingora/prometheus/protobuf 升级窗口。
-  - 已解决（Pingora 0.9.1 升级）：`pingora-core 0.9.1` 不再依赖 `prometheus 0.13`/`protobuf 2.x`（工作区使用 `prometheus 0.14.0` → `protobuf 3.7.2`），`RUSTSEC-2024-0437` 与 `RUSTSEC-2025-0069`（`daemonize`）的 ignore 已从 `deny.toml` 移除；`derivative 2.2.0`（`RUSTSEC-2024-0388`）仅为 `pingora-core` 的传递依赖，该 informational advisory 不需 ignore。
+  - 已解决（Pingora 0.9.1 升级）：`pingora-core 0.9.1` 不再依赖 `prometheus 0.13`/`protobuf 2.x`（工作区使用 `prometheus 0.14.0` → `protobuf 3.7.2`），`RUSTSEC-2024-0437` 与 `RUSTSEC-2025-0069`（`daemonize`）的 ignore 已从 `deny.toml` 移除；`derivative 2.2.0`（`RUSTSEC-2024-0388`）仍为 `pingora-core 0.9.1` 的传递依赖，保留其 ignore 直至上游移除。
 
 参考：
 
