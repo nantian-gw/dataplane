@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::BackendRef;
+use crate::{BackendRef, SecurityPolicyConfig};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Filter {
@@ -152,4 +152,101 @@ fn default_token_prefix() -> String {
 pub struct ClaimToHeader {
     pub claim: String,
     pub header: String,
+}
+
+/// Builds request/response filters derived from a resolved security policy.
+///
+/// SecurityPolicy is a separate CRD from the Gateway API filter list, so its
+/// JWT, CORS and external-authorization settings are translated into the same
+/// filter representation the proxy already enforces.
+pub fn security_policy_filters(policy: &SecurityPolicyConfig) -> Vec<Filter> {
+    let mut filters = Vec::new();
+    if let Some(jwt) = policy.authn.as_ref().and_then(|authn| authn.jwt.as_ref()) {
+        filters.push(Filter {
+            filter_type: "JwtAuth".to_string(),
+            jwt_auth: Some(JwtAuthFilter {
+                jwks_url: jwt.jwks_url.clone(),
+                issuer: (!jwt.issuer.is_empty()).then(|| jwt.issuer.clone()),
+                audience: (!jwt.audience.is_empty()).then(|| jwt.audience.clone()),
+                header_name: if jwt.header_name.is_empty() {
+                    default_header_name()
+                } else {
+                    jwt.header_name.clone()
+                },
+                token_prefix: if jwt.token_prefix.is_empty() {
+                    default_token_prefix()
+                } else {
+                    jwt.token_prefix.clone()
+                },
+                claims_to_headers: jwt
+                    .claims_to_headers
+                    .iter()
+                    .map(|(claim, header)| ClaimToHeader {
+                        claim: claim.clone(),
+                        header: header.clone(),
+                    })
+                    .collect(),
+                cache_ttl_secs: (jwt.cache_ttl_secs > 0).then_some(jwt.cache_ttl_secs as u64),
+            }),
+            ..Filter::default()
+        });
+    }
+    if let Some(cors) = policy.cors.as_ref() {
+        filters.push(Filter {
+            filter_type: "CORS".to_string(),
+            cors: Some(CorsFilter {
+                allow_origins: cors.allow_origins.clone(),
+                allow_methods: cors.allow_methods.clone(),
+                allow_headers: cors.allow_headers.clone(),
+                expose_headers: cors.expose_headers.clone(),
+                allow_credentials: cors.allow_credentials,
+                max_age: (cors.max_age > 0).then_some(cors.max_age as u32),
+            }),
+            ..Filter::default()
+        });
+    }
+    if let Some(external) = policy
+        .authz
+        .as_ref()
+        .and_then(|authz| authz.external.as_ref())
+    {
+        let http = external.http.as_ref();
+        filters.push(Filter {
+            filter_type: "ExternalAuth".to_string(),
+            external_auth: Some(ExternalAuthFilter {
+                protocol: external.protocol.clone(),
+                backend_ref: external.backend_ref.clone().unwrap_or_default(),
+                http: ExternalHTTPAuthConfig {
+                    path: http.map(|h| h.path_prefix.clone()).unwrap_or_default(),
+                    allowed_headers: http.map(|h| h.headers_to_add.clone()).unwrap_or_default(),
+                    allowed_response_headers: Vec::new(),
+                },
+                grpc: ExternalGRPCAuthConfig {
+                    allowed_headers: Vec::new(),
+                },
+                forward_body_max_size: (external.forward_body_max_size > 0)
+                    .then_some(external.forward_body_max_size as u32),
+            }),
+            ..Filter::default()
+        });
+    }
+    filters
+}
+
+/// Adds policy-derived filters to a route's filter list, replacing any
+/// same-type filter so the resolved policy always wins.
+pub fn merge_security_policy_filters(filters: &mut Vec<Filter>, policy: &SecurityPolicyConfig) {
+    let policy_filters = security_policy_filters(policy);
+    if policy_filters.is_empty() {
+        return;
+    }
+    let policy_types: Vec<String> = policy_filters
+        .iter()
+        .map(|filter| filter.filter_type.to_ascii_lowercase())
+        .collect();
+    filters.retain(|filter| {
+        let filter_type = filter.filter_type.to_ascii_lowercase();
+        !policy_types.contains(&filter_type)
+    });
+    filters.extend(policy_filters);
 }

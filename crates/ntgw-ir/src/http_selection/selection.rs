@@ -36,7 +36,7 @@ fn overlay_security_policy(target: &mut SecurityPolicyConfig, overlay: &Security
     }
 }
 
-fn resolve_security_policy(
+pub(super) fn resolve_security_policy(
     route: Option<&SecurityPolicyConfig>,
     listener: Option<&SecurityPolicyConfig>,
     backend: Option<&SecurityPolicyConfig>,
@@ -193,6 +193,9 @@ pub(super) fn select_http_route(
             listener_security_policy,
             backend_security_policy,
         );
+        if let Some(policy) = security_policy.as_ref() {
+            crate::merge_security_policy_filters(&mut filters, policy);
+        }
 
         SelectedHttpRoute {
             route_name: candidate.route.name.clone(),
@@ -326,6 +329,9 @@ pub(super) fn select_grpc_backend(
             listener_security_policy,
             backend_security_policy,
         );
+        if let Some(policy) = security_policy.as_ref() {
+            crate::merge_security_policy_filters(&mut filters, policy);
+        }
 
         SelectedBackend {
             route_policy: None,

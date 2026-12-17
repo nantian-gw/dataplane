@@ -325,6 +325,14 @@ impl Snapshot {
     }
 
     #[must_use]
+    pub fn listener_security_policy_for_request(
+        &self,
+        request: &RequestMeta,
+    ) -> Option<(String, String, crate::SecurityPolicyConfig)> {
+        http_selection::listener_security_policy_for_request(self, request)
+    }
+
+    #[must_use]
     pub fn select_http_route(&self, request: &RequestMeta) -> Option<SelectedHttpRoute> {
         self.select_http_route_with_session_resolver(request, |_| None)
     }
@@ -905,6 +913,12 @@ impl Snapshot {
             };
             let backend =
                 self.default_service_backend(&frontend.namespace, &frontend.name, frontend.port)?;
+            let security_policy =
+                self.listener_default_security_policy(listener, backend.1.as_str());
+            let mut filters = Vec::new();
+            if let Some(policy) = security_policy.as_ref() {
+                crate::merge_security_policy_filters(&mut filters, policy);
+            }
 
             return Some(SelectedBackend {
                 route_policy: None,
@@ -917,13 +931,13 @@ impl Snapshot {
                 listener_protocol: listener.protocol.clone(),
                 backend: backend.0,
                 backend_name: backend.1,
-                filters: Vec::new(),
+                filters,
                 matched_http_path: None,
                 timeouts: None,
                 retry: None,
                 session_persistence: None,
                 backend_tls: listener.backend_tls.clone(),
-                security_policy: None,
+                security_policy,
             });
         }
 
@@ -953,6 +967,11 @@ impl Snapshot {
         };
         let backend =
             self.default_service_backend(&frontend.namespace, &frontend.name, frontend.port)?;
+        let security_policy = self.listener_default_security_policy(listener, backend.1.as_str());
+        let mut filters = Vec::new();
+        if let Some(policy) = security_policy.as_ref() {
+            crate::merge_security_policy_filters(&mut filters, policy);
+        }
 
         Some(SelectedBackend {
             route_policy: None,
@@ -965,13 +984,13 @@ impl Snapshot {
             listener_protocol: listener.protocol.clone(),
             backend: backend.0,
             backend_name: backend.1,
-            filters: Vec::new(),
+            filters,
             matched_http_path: None,
             timeouts: None,
             retry: None,
             session_persistence: None,
             backend_tls: listener.backend_tls.clone(),
-            security_policy: None,
+            security_policy,
         })
     }
 
@@ -1000,6 +1019,22 @@ impl Snapshot {
             backend_tls: None,
             security_policy: None,
         })
+    }
+
+    fn listener_default_security_policy(
+        &self,
+        listener: &Listener,
+        backend_name: &str,
+    ) -> Option<crate::SecurityPolicyConfig> {
+        let backend_security_policy = self
+            .backend_index
+            .get(backend_name)
+            .and_then(|index| self.backends.get(*index))
+            .and_then(|backend| backend.security_policy.as_ref());
+        http_selection::resolve_security_policy_for_listener(
+            listener.security_policy.as_ref(),
+            backend_security_policy,
+        )
     }
 
     fn default_service_backend(

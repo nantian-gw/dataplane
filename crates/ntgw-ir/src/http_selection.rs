@@ -78,3 +78,31 @@ pub(crate) fn is_http_listener(protocol: &str) -> bool {
 pub(crate) fn is_grpc_listener(protocol: &str) -> bool {
     candidates::is_grpc_listener(protocol)
 }
+
+pub(super) fn listener_security_policy_for_request(
+    snapshot: &Snapshot,
+    request: &RequestMeta,
+) -> Option<(String, String, crate::SecurityPolicyConfig)> {
+    let kind = if is_grpc_request(request) {
+        ListenerKind::Grpc
+    } else {
+        ListenerKind::Http
+    };
+    let matched = matched_listeners(snapshot, request.host.as_deref(), request.port, kind);
+    matched.listeners.into_iter().find_map(|item| {
+        let policy =
+            selection::resolve_security_policy(None, item.listener.security_policy.as_ref(), None)?;
+        Some((
+            item.listener.name.clone(),
+            item.listener.protocol.clone(),
+            policy,
+        ))
+    })
+}
+
+pub(super) fn resolve_security_policy_for_listener(
+    listener: Option<&crate::SecurityPolicyConfig>,
+    backend: Option<&crate::SecurityPolicyConfig>,
+) -> Option<crate::SecurityPolicyConfig> {
+    selection::resolve_security_policy(None, listener, backend)
+}

@@ -1,4 +1,87 @@
 use super::*;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
+
+struct PolicyRateLimitBucket {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+static POLICY_RATE_LIMIT_BUCKETS: LazyLock<Mutex<HashMap<String, PolicyRateLimitBucket>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn consume_policy_rate_limit(
+    key: String,
+    requests_per_second: u32,
+    burst: u32,
+    now: Instant,
+) -> bool {
+    let burst = if burst == 0 {
+        requests_per_second
+    } else {
+        burst
+    };
+    if requests_per_second == 0 || burst == 0 {
+        return true;
+    }
+    let mut buckets = match POLICY_RATE_LIMIT_BUCKETS.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let bucket = buckets.entry(key).or_insert_with(|| PolicyRateLimitBucket {
+        tokens: f64::from(burst),
+        last_refill: now,
+    });
+    let elapsed = now
+        .saturating_duration_since(bucket.last_refill)
+        .as_secs_f64();
+    bucket.tokens =
+        (bucket.tokens + elapsed * f64::from(requests_per_second)).min(f64::from(burst));
+    bucket.last_refill = now;
+    if bucket.tokens >= 1.0 {
+        bucket.tokens -= 1.0;
+        true
+    } else {
+        false
+    }
+}
+
+fn security_policy_rate_limit_key(
+    route: &SelectedHttpRoute,
+    session: &Session,
+    rule: &ntgw_ir::RateLimitRule,
+    rule_index: usize,
+) -> String {
+    let scope_key = match rule.scope.to_ascii_lowercase().as_str() {
+        "global" => "global".to_string(),
+        "listener" => route.listener_name.clone(),
+        "route" => route.route_name.clone(),
+        "backend" => route
+            .backend_name
+            .clone()
+            .unwrap_or_else(|| route.route_name.clone()),
+        _ => route.route_name.clone(),
+    };
+    let key_type = rule.key_type.to_ascii_lowercase();
+    let client_key = if key_type == "header" {
+        session
+            .req_header()
+            .headers
+            .get(rule.key_header_name.as_str())
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    } else if key_type == "route" {
+        format!("{}/{}", route.route_namespace, route.route_name)
+    } else {
+        client_ip(session).unwrap_or_default()
+    };
+    format!(
+        "{}:{}:{}:{}:{}:{}",
+        scope_key, rule_index, rule.requests_per_second, rule.burst, key_type, client_key
+    )
+}
 
 impl GatewayProxy {
     pub(crate) fn seed_retry_budget(&self, ctx: &mut RequestContext) {
@@ -369,6 +452,31 @@ impl GatewayProxy {
                 Ok(false)
             }
         }
+    }
+
+    pub(crate) async fn try_rate_limit_security_policy(
+        &self,
+        session: &mut Session,
+        ctx: &mut RequestContext,
+        route: &SelectedHttpRoute,
+    ) -> pingora::Result<bool> {
+        let Some(policy) = route.security_policy.as_ref() else {
+            return Ok(true);
+        };
+        if policy.rate_limit.is_empty() {
+            return Ok(true);
+        }
+        let now = Instant::now();
+        for (index, rule) in policy.rate_limit.iter().enumerate() {
+            let key = security_policy_rate_limit_key(route, session, rule, index);
+            if !consume_policy_rate_limit(key, rule.requests_per_second, rule.burst, now) {
+                cache_selected_http_route_context(ctx, &self.access_log, route);
+                respond_rate_limited(session, ctx).await?;
+                return Ok(false);
+            }
+        }
+        ctx.rate_limit_applied = true;
+        Ok(true)
     }
 }
 
