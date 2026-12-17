@@ -44,7 +44,7 @@ ntgw-app (binary) — orchestrates everything
 ├── ntgw-config       — YAML config, file watching
 ├── ntgw-http         — HTTP/gRPC proxy (Pingora-based), filters, sessions, cache
 │   ├── ntgw-ai       — AI Gateway proxy (rate limiting, multi-format)
-│   ├── ntgw-wasm     — wasmtime 44 plugin engine
+│   ├── ntgw-wasm     — wasmtime 48 plugin engine
 │   │   └── ntgw-wasm-sdk
 │   ├── ntgw-ir       — Runtime IR, route matching, LB, fast-path
 │   │   └── ntgw-proto — Protobuf codegen
@@ -60,7 +60,7 @@ ntgw-app (binary) — orchestrates everything
 - **tokio** (full) — Async runtime
 - **tonic** — gRPC (xDS client, ext auth)
 - **axum** — Admin API server
-- **wasmtime 44** — Wasm plugin engine
+- **wasmtime 48.0.11** — Wasm plugin engine
 - **OpenTelemetry** — Metrics and tracing
 
 ## Code Conventions

@@ -1,6 +1,6 @@
 [advisories]
 # Direct dependencies have been upgraded where possible (prometheus 0.13→0.14,
-# jsonwebtoken 9→10, wasmtime 44→46). Remaining advisories are transitive
+# jsonwebtoken 9→10, wasmtime 44→46→48.0.11). Remaining advisories are transitive
 # dependencies of pingora-core 0.8.1 (latest) or have no safe upgrade available.
 ignore = [
     # RUSTSEC-2024-0437: protobuf 2.28.0 crash via uncontrolled recursion.
@@ -32,6 +32,13 @@ ignore = [
 #     → FIXED: wasmtime upgraded to 46.0.3 (>=46.0.2 patched).
 #   RUSTSEC-2026-0268 / RUSTSEC-2026-0269: wasmtime 46.0.2 vulnerabilities.
 #     → FIXED: wasmtime upgraded to 46.0.3.
+#   RUSTSEC-2026-0637..0644: wasmtime 2026-12-04 security batch (Cranelift jump-offset
+#     overflow, fuel amplification, bulk-memory Spectre guards, OwnedRooted downcast
+#     roots, resource.drop call-hook segfault, cross-thread stack limit, host
+#     destructor panic, component-model async abort).
+#     → FIXED: wasmtime upgraded to 48.0.11 (latest patched release compatible with the
+#       pinned Rust 1.96.0 toolchain; 50.0.4/51.0.1 require Rust 1.97.0 and 49.x is not
+#       patched for RUSTSEC-2026-0642/0643).
 #   RUSTSEC-2026-0173: proc-macro-error2 unmaintained — crate not in dependency tree (stale).
 #   RUSTSEC-2026-0190: anyhow <1.0.103 unsoundness — anyhow is at 1.0.104 (>=1.0.103 patched).
 

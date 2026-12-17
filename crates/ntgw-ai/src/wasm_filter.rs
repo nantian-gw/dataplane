@@ -292,4 +292,49 @@ mod tests {
 
         assert!(response_headers.is_empty());
     }
+
+    #[tokio::test]
+    async fn smoke_plugin_pre_and_post_process_continue() {
+        const SMOKE_PLUGIN_WAT: &str = r#"
+(module
+  (memory (export "memory") 1)
+  (func (export "on_request") (result i32) i32.const 0)
+  (func (export "on_response") (result i32) i32.const 0)
+  (func (export "alloc") (param i32) (result i32) i32.const 0)
+)
+"#;
+        let engine = ntgw_wasm::engine::create_engine().expect("engine");
+        let manager = Arc::new(PluginManager::new(engine).expect("manager"));
+        let wasm_bytes = wat::parse_str(SMOKE_PLUGIN_WAT).expect("valid wat");
+        manager
+            .load_plugin(
+                "smoke",
+                &wasm_bytes,
+                serde_json::json!({}),
+                vec![WasmHook::OnRequest, WasmHook::OnResponse],
+                ntgw_wasm::plugin::WasmSandboxConfig::default(),
+            )
+            .expect("load smoke plugin");
+
+        let filter = WasmPluginFilter::new_with_hook_plugins(
+            manager,
+            vec!["smoke".to_string()],
+            1,
+            vec!["smoke".to_string()],
+            vec!["smoke".to_string()],
+        );
+        let headers = HashMap::from([("x-test".to_string(), "1".to_string())]);
+
+        let pre = filter
+            .pre_process(headers.clone(), b"request".to_vec())
+            .await
+            .expect("on_request hook continues");
+        assert!(pre.is_empty());
+
+        let post = filter
+            .post_process(headers, b"response".to_vec())
+            .await
+            .expect("on_response hook continues");
+        assert!(post.is_empty());
+    }
 }

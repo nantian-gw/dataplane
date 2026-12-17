@@ -333,6 +333,7 @@ Baseline（2026-07-10，`ntgw-bench` 新增 `wasm_hook_empty_invoke` / `wasm_hoo
 - `ResourceLimiter::table_growing` 从无条件 `Ok(true)` 改为按 `PluginContext::table_elements_limit` 门控；`invoke_hook` 用 `engine::MAX_WASM_TABLE_ELEMENTS`（10_000）设定。
 - 新增 `engine::MAX_WASM_MODULE_BYTES`（32 MiB），在三处 load 路径（`load_plugin`、`load_or_update`、`AISandbox::load_module`）编译前检查，超限返回 `LoadFailed`。
 - `global_engine_config` 关闭 `wasm_component_model` 和 `wasm_multi_memory`：加载器只用核心 `Module`、host 只取单个 `"memory"` export，关掉纯减攻击面/编译成本，不影响现有插件（集成测试 `test_load_and_invoke_plugin` 仍通过）。
+- 上游 wasmtime 升级到 48.0.11（2026-12-17）：修复 2026-12-04 批次 RUSTSEC-2026-0637..0644 公告；48.0.11 是与仓库固定 Rust 1.96.0 工具链兼容的最新已修复版本（50.0.4/51.0.1 需要 Rust 1.97.0，49.x 未修复 0642/0643）。
 - 新增单测：table/memory limiter 门控、oversized module 拒绝。
 
 已确认无需再做（roadmap 已过时）：
