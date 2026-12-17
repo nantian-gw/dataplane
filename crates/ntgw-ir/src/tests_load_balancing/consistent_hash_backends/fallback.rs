@@ -20,6 +20,7 @@ fn missing_consistent_hash_key_falls_back_to_weighted_round_robin() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

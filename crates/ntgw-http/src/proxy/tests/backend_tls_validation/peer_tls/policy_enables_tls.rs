@@ -23,6 +23,7 @@ fn build_upstream_peer_enables_tls_when_backend_tls_policy_requires_it() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
 
     let peer = build_upstream_peer(

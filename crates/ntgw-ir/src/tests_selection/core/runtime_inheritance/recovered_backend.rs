@@ -20,6 +20,7 @@ fn inherited_runtime_state_reintroduces_recovered_backend_into_rotation() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

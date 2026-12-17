@@ -17,6 +17,7 @@ fn test_listener(name: &str, port: u32) -> Listener {
         tls: None,
         backend_tls: None,
         metadata: BTreeMap::new(),
+        security_policy: None,
     }
 }
 

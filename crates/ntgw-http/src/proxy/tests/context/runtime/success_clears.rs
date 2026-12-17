@@ -30,6 +30,7 @@ fn observe_selected_backend_success_clears_failure_streak() {
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             }],
             backends: vec![BackendCluster {
                 ai_service: None,

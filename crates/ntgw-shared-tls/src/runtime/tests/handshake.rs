@@ -452,6 +452,7 @@ fn shared_tls_frontend_validation_snapshot(
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "bad".to_string(),
@@ -481,6 +482,7 @@ fn shared_tls_frontend_validation_snapshot(
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         backends: vec![BackendCluster {
@@ -608,6 +610,7 @@ fn shared_tls_misdirected_snapshot(
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "second".to_string(),
@@ -637,6 +640,7 @@ fn shared_tls_misdirected_snapshot(
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         stream_routes: vec![StreamRoute {

@@ -526,6 +526,7 @@ impl Snapshot {
                             retry: None,
                             session_persistence: None,
                             backend_tls: None,
+                            security_policy: None,
                         },
                         score,
                     ));
@@ -810,6 +811,7 @@ impl Snapshot {
                 retry: None,
                 session_persistence: None,
                 backend_tls: context.backend_tls.clone(),
+                security_policy: None,
             };
             if !visit(mirror) {
                 return false;
@@ -844,6 +846,7 @@ impl Snapshot {
                     retry: None,
                     session_persistence: None,
                     backend_tls: None,
+                    security_policy: None,
                 });
             }
         }
@@ -920,6 +923,7 @@ impl Snapshot {
                 retry: None,
                 session_persistence: None,
                 backend_tls: listener.backend_tls.clone(),
+                security_policy: None,
             });
         }
 
@@ -967,6 +971,7 @@ impl Snapshot {
             retry: None,
             session_persistence: None,
             backend_tls: listener.backend_tls.clone(),
+            security_policy: None,
         })
     }
 
@@ -993,6 +998,7 @@ impl Snapshot {
             retry: None,
             session_persistence: None,
             backend_tls: None,
+            security_policy: None,
         })
     }
 

@@ -110,6 +110,7 @@ fn external_auth_http_snapshot(
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

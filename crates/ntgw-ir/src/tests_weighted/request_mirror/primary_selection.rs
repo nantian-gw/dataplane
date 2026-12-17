@@ -35,6 +35,7 @@ fn request_mirror_does_not_change_primary_backend_selection() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

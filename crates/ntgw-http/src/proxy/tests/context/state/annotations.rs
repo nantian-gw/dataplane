@@ -27,6 +27,7 @@ fn cache_selected_backend_skips_route_annotations_when_access_log_disabled() {
             retry: None,
             session_persistence: None,
             backend_tls: None,
+            security_policy: None,
         },
         false,
     );
@@ -60,6 +61,7 @@ fn cache_selected_backend_keeps_access_log_annotations_on_selected_backend_only(
             retry: None,
             session_persistence: None,
             backend_tls: None,
+            security_policy: None,
         },
         true,
     );

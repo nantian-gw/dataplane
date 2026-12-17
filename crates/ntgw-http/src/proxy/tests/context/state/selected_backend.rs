@@ -320,6 +320,7 @@ fn cache_selected_backend_preserves_retry_policy() {
             }),
             session_persistence: None,
             backend_tls: None,
+            security_policy: None,
         },
         true,
     );
@@ -370,6 +371,7 @@ fn cache_selected_backend_ref_preserves_retry_policy() {
         }),
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
 
     cache_selected_backend_ref(&mut ctx, &selected, true);

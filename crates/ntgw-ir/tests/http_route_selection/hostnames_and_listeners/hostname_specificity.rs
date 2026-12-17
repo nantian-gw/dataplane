@@ -23,6 +23,7 @@ fn prefers_the_most_specific_listener_hostname_group() {
                 rules: vec![path_rule("/empty", "default", "infra-backend-v1", 8080)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "example-route".to_string(),
@@ -32,6 +33,7 @@ fn prefers_the_most_specific_listener_hostname_group() {
                 rules: vec![path_rule("/example", "default", "infra-backend-v2", 8080)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "foo-example-route".to_string(),
@@ -46,6 +48,7 @@ fn prefers_the_most_specific_listener_hostname_group() {
                 )],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         backends: vec![

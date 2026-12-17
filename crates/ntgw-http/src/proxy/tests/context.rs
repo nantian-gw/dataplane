@@ -67,6 +67,7 @@ fn sample_selected_backend(address: &str, backend_name: &str) -> SelectedBackend
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     }
 }
 

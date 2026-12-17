@@ -1,5 +1,58 @@
 use super::*;
 
+use crate::{SecurityAuthNConfig, SecurityAuthZConfig, SecurityPolicyConfig};
+
+fn overlay_security_policy(target: &mut SecurityPolicyConfig, overlay: &SecurityPolicyConfig) {
+    if let Some(authn) = overlay.authn.as_ref() {
+        let target_authn = target
+            .authn
+            .get_or_insert_with(SecurityAuthNConfig::default);
+        if authn.jwt.is_some() {
+            target_authn.jwt = authn.jwt.clone();
+        }
+        if authn.oidc.is_some() {
+            target_authn.oidc = authn.oidc.clone();
+        }
+        if authn.basic_auth.is_some() {
+            target_authn.basic_auth = authn.basic_auth.clone();
+        }
+    }
+    if let Some(authz) = overlay.authz.as_ref() {
+        let target_authz = target
+            .authz
+            .get_or_insert_with(SecurityAuthZConfig::default);
+        if authz.external.is_some() {
+            target_authz.external = authz.external.clone();
+        }
+    }
+    if overlay.cors.is_some() {
+        target.cors = overlay.cors.clone();
+    }
+    if !overlay.rate_limit.is_empty() {
+        target.rate_limit = overlay.rate_limit.clone();
+    }
+    if overlay.ip.is_some() {
+        target.ip = overlay.ip.clone();
+    }
+}
+
+fn resolve_security_policy(
+    route: Option<&SecurityPolicyConfig>,
+    listener: Option<&SecurityPolicyConfig>,
+    backend: Option<&SecurityPolicyConfig>,
+) -> Option<SecurityPolicyConfig> {
+    let mut merged = SecurityPolicyConfig::default();
+    for policy in [backend, listener, route].into_iter().flatten() {
+        overlay_security_policy(&mut merged, policy);
+    }
+    let is_empty = merged.authn.is_none()
+        && merged.authz.is_none()
+        && merged.cors.is_none()
+        && merged.rate_limit.is_empty()
+        && merged.ip.is_none();
+    (!is_empty).then_some(merged)
+}
+
 struct HttpCandidate<'a> {
     route: &'a crate::HttpRoute,
     rule_index: usize,
@@ -127,11 +180,19 @@ pub(super) fn select_http_route(
                 .as_ref()
                 .and_then(|item| item.session_persistence.clone())
         });
-        let security_policy = backend_name
+        let backend_security_policy = backend_name
             .as_deref()
             .and_then(|name| snapshot.backend_index.get(name))
             .and_then(|index| snapshot.backends.get(*index))
-            .and_then(|backend| backend.security_policy.clone());
+            .and_then(|backend| backend.security_policy.as_ref());
+        let listener_security_policy = candidate
+            .listener_match
+            .and_then(|item| item.listener.security_policy.as_ref());
+        let security_policy = resolve_security_policy(
+            candidate.route.security_policy.as_ref(),
+            listener_security_policy,
+            backend_security_policy,
+        );
 
         SelectedHttpRoute {
             route_name: candidate.route.name.clone(),
@@ -252,9 +313,23 @@ pub(super) fn select_grpc_backend(
             .session_persistence
             .clone()
             .or_else(|| candidate.selected_backend.session_persistence.clone());
+        let backend_security_policy = snapshot
+            .backend_index
+            .get(candidate.selected_backend.backend_name.as_str())
+            .and_then(|index| snapshot.backends.get(*index))
+            .and_then(|backend| backend.security_policy.as_ref());
+        let listener_security_policy = candidate
+            .listener_match
+            .and_then(|item| item.listener.security_policy.as_ref());
+        let security_policy = resolve_security_policy(
+            candidate.route.security_policy.as_ref(),
+            listener_security_policy,
+            backend_security_policy,
+        );
 
         SelectedBackend {
             route_policy: None,
+            security_policy,
             route_kind: RouteKind::Grpc,
             route_name: candidate.route.name.clone(),
             route_namespace: candidate.route.namespace.clone(),

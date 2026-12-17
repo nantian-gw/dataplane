@@ -127,6 +127,7 @@ pub fn build_route_selection_fixture(config: SnapshotBenchConfig) -> RouteSelect
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             });
             snapshot.listeners[http_listener_slot]
                 .attached_routes
@@ -201,6 +202,7 @@ pub fn build_route_selection_fixture(config: SnapshotBenchConfig) -> RouteSelect
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             });
             snapshot.listeners[grpc_listener_slot]
                 .attached_routes

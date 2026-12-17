@@ -20,6 +20,7 @@ fn consistent_hash_by_header_keeps_same_backend_for_same_key() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

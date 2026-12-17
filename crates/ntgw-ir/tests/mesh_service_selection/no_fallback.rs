@@ -119,6 +119,7 @@ fn attached_mesh_route_without_match_does_not_fallback_to_service_backend() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             name: "echo:80".into(),

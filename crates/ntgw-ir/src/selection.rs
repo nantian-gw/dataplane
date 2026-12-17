@@ -40,6 +40,7 @@ pub struct SelectedBackend {
     pub session_persistence: Option<SessionPersistence>,
     pub backend_tls: Option<BackendTlsConfig>,
     pub route_policy: Option<RoutePolicyConfig>,
+    pub security_policy: Option<SecurityPolicyConfig>,
 }
 
 #[derive(Debug, Clone)]

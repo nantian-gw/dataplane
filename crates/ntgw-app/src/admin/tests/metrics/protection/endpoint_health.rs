@@ -20,6 +20,7 @@ fn render_metrics_exposes_endpoint_health_runtime_state() {
             retry: None,
             session_persistence: None,
             backend_tls: None,
+            security_policy: None,
         };
 
         for _ in 0..PASSIVE_EJECTION_CONSECUTIVE_FAILURES {
@@ -58,6 +59,7 @@ fn render_metrics_exposes_endpoint_recovery_latency_histogram() {
             retry: None,
             session_persistence: None,
             backend_tls: None,
+            security_policy: None,
         };
 
         for _ in 0..PASSIVE_EJECTION_CONSECUTIVE_FAILURES {

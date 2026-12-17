@@ -392,6 +392,7 @@ impl SelectedHttpRoute {
             retry: self.retry,
             session_persistence: self.session_persistence,
             backend_tls: self.backend_tls,
+            security_policy: None,
         })
     }
 }
