@@ -565,6 +565,7 @@ if !ctx.method.eq_ignore_ascii_case("GET") && !ctx.method.eq_ignore_ascii_case("
 - 对 `cargo audit` 可配置只做 advisory 检查，或接受网络不稳定导致的非强制 job。
 - 发布容器时增加 Trivy/Grype 扫描和 SBOM。
 - 跟踪 Pingora/prometheus/protobuf 升级窗口。
+  - 已解决（Pingora 0.9.1 升级）：`pingora-core 0.9.1` 不再依赖 `prometheus 0.13`/`protobuf 2.x`（工作区使用 `prometheus 0.14.0` → `protobuf 3.7.2`），`RUSTSEC-2024-0437` 与 `RUSTSEC-2025-0069`（`daemonize`）的 ignore 已从 `deny.toml` 移除；`derivative 2.2.0`（`RUSTSEC-2024-0388`）仍为 `pingora-core 0.9.1` 的传递依赖，保留其 ignore 直至上游移除。
 
 参考：
 
@@ -694,8 +695,8 @@ if !ctx.method.eq_ignore_ascii_case("GET") && !ctx.method.eq_ignore_ascii_case("
 - `cargo audit`
   - 结果：未完整成功。
   - 原因：crates.io yanked 检查多次返回 `403 Forbidden` 或 timeout。
-  - 仍报告：`RUSTSEC-2024-0437`，`protobuf 2.28.0` 经 `prometheus 0.13.4 -> pingora` 引入。
-  - 备注：该风险已在 `deny.toml` 中有例外说明。
+  - 仍报告：`RUSTSEC-2024-0437`，`protobuf 2.28.0` 经 `prometheus 0.13.4 -> pingora` 引入。（已由 Pingora 0.9.1 升级解决：当前解析 `protobuf 3.7.2`，该链路不存在。）
+  - 备注：该风险已随 Pingora 0.9.1 升级移除，`deny.toml` 不再需要该例外。
 
 ## 推荐拆分顺序
 

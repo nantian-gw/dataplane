@@ -299,6 +299,38 @@ where
     last_resort
 }
 
+pub(crate) fn restore_downstream_trailer_negotiation(
+    session: &Session,
+    upstream_request: &mut RequestHeader,
+) -> pingora::Result<()> {
+    // pingora 0.9 strips hop-by-hop TE/Trailer before upstream_request_filter; restore only
+    // trailer negotiation fields the client sent so trailer-aware HTTP/1.1 upstreams keep
+    // receiving them.
+    let downstream = session.req_header();
+    if upstream_request.headers.get(http::header::TE).is_none()
+        && downstream
+            .headers
+            .get_all(http::header::TE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|token| token.trim().eq_ignore_ascii_case("trailers"))
+    {
+        upstream_request.insert_header(http::header::TE, "trailers")?;
+    }
+    if upstream_request
+        .headers
+        .get(http::header::TRAILER)
+        .is_none()
+    {
+        for value in downstream.headers.get_all(http::header::TRAILER).iter() {
+            upstream_request.append_header(http::header::TRAILER, value.clone())?;
+        }
+    }
+
+    Ok(())
+}
+
 pub(crate) fn remove_downstream_close_connection_token(
     upstream_request: &mut RequestHeader,
 ) -> pingora::Result<()> {
@@ -566,10 +598,11 @@ impl ProxyHttp for GatewayProxy {
 
     async fn upstream_request_filter(
         &self,
-        _session: &mut Session,
+        session: &mut Session,
         upstream_request: &mut RequestHeader,
         ctx: &mut Self::CTX,
     ) -> pingora::Result<()> {
+        restore_downstream_trailer_negotiation(session, upstream_request)?;
         remove_downstream_close_connection_token(upstream_request)?;
         apply_external_auth_response_headers(
             upstream_request,
