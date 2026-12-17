@@ -9,14 +9,12 @@ fn policy_rate_limit_scope_key(
 ) -> String {
     match scope {
         "global" => "global".to_string(),
-        "listener" => format!("listener:{namespace}:{listener_name}"),
+        "listener" if !listener_name.is_empty() => format!("listener:{listener_name}"),
         "route" => format!("route:{namespace}:{route_name}"),
-        "backend" => format!(
-            "backend:{namespace}:{}",
-            backend_name
-                .filter(|name| !name.is_empty())
-                .unwrap_or(route_name)
-        ),
+        "backend" => match backend_name.filter(|name| !name.is_empty()) {
+            Some(name) => format!("backend:{name}"),
+            None => format!("backend:{namespace}:{route_name}"),
+        },
         _ => format!("route:{namespace}:{route_name}"),
     }
 }
@@ -511,6 +509,10 @@ async fn respond_rate_limited(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use ntgw_ir::{MatchedHttpPath, SelectedHttpRoute};
+
     use super::{policy_rate_limit_scope_key, route_budget_key_if_enabled};
 
     #[test]
@@ -524,16 +526,92 @@ mod tests {
             "route:beta:orders"
         );
         assert_eq!(
-            policy_rate_limit_scope_key("listener", "alpha", "gw/http", "", None),
-            "listener:alpha:gw/http"
+            policy_rate_limit_scope_key("listener", "route-ns", "alpha/gw/http", "", None),
+            "listener:alpha/gw/http"
         );
         assert_eq!(
-            policy_rate_limit_scope_key("backend", "alpha", "gw/http", "orders", Some("payments")),
-            "backend:alpha:payments"
+            policy_rate_limit_scope_key(
+                "backend",
+                "route-ns",
+                "alpha/gw/http",
+                "orders",
+                Some("payments-prod/payments")
+            ),
+            "backend:payments-prod/payments"
         );
         assert_eq!(
             policy_rate_limit_scope_key("global", "alpha", "gw/http", "", None),
             "global"
+        );
+    }
+
+    #[test]
+    fn listener_and_backend_scope_keys_do_not_depend_on_route_namespace() {
+        assert_eq!(
+            policy_rate_limit_scope_key("listener", "tenant-b", "tenant-a/gw/http", "", None),
+            policy_rate_limit_scope_key("listener", "tenant-c", "tenant-a/gw/http", "", None)
+        );
+        assert_eq!(
+            policy_rate_limit_scope_key(
+                "backend",
+                "tenant-b",
+                "tenant-a/gw/http",
+                "orders",
+                Some("tenant-c/payments")
+            ),
+            policy_rate_limit_scope_key(
+                "backend",
+                "tenant-d",
+                "tenant-a/gw/http",
+                "orders",
+                Some("tenant-c/payments")
+            )
+        );
+    }
+
+    #[test]
+    fn security_policy_rate_limit_scope_key_uses_listener_and_backend_identity() {
+        let route = SelectedHttpRoute {
+            route_name: "orders".to_string(),
+            route_namespace: "tenant-b".to_string(),
+            rule_index: None,
+            route_annotations: BTreeMap::new(),
+            listener_name: "tenant-a/gw/http".to_string(),
+            listener_protocol: "LISTENER_PROTOCOL_HTTP".to_string(),
+            filters: vec![],
+            matched_http_path: MatchedHttpPath {
+                path: "/orders".to_string(),
+                path_type: "PathPrefix".to_string(),
+            },
+            backend: None,
+            backend_name: Some("tenant-c/payments".to_string()),
+            backend_error: None,
+            timeouts: None,
+            retry: None,
+            session_persistence: None,
+            backend_tls: None,
+            route_policy: None,
+            security_policy: None,
+        };
+        let listener_rule = ntgw_ir::RateLimitRule {
+            scope: "Listener".to_string(),
+            requests_per_second: 10,
+            burst: 10,
+            key_type: "remote_address".to_string(),
+            on_limit: "reject".to_string(),
+            key_header_name: String::new(),
+        };
+        let backend_rule = ntgw_ir::RateLimitRule {
+            scope: "Backend".to_string(),
+            ..listener_rule.clone()
+        };
+        assert_eq!(
+            super::security_policy_rate_limit_scope_key(&route, &listener_rule),
+            "listener:tenant-a/gw/http"
+        );
+        assert_eq!(
+            super::security_policy_rate_limit_scope_key(&route, &backend_rule),
+            "backend:tenant-c/payments"
         );
     }
 
