@@ -56,7 +56,6 @@ fn security_policy_http_snapshot(
             wasm_plugin: None,
             circuit_breaker: None,
             security_policy: Some(policy),
-            ..BackendCluster::default()
         }],
         ..Snapshot::default()
     }));
