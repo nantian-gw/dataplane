@@ -303,3 +303,139 @@ async fn route_basic_auth_security_policy_rejects_fast_path_eligible_request() {
     stop_server(server);
     assert_backend_not_contacted(backend_listener).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listener_ip_deny_security_policy_rejects_unmatched_request() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener
+        .local_addr()
+        .expect("backend addr")
+        .port();
+    let gateway_port = free_tcp_port();
+    let snapshot = security_policy_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        Some(ntgw_ir::SecurityPolicyConfig {
+            ip: Some(ntgw_ir::SecurityIpConfig {
+                allow_cidrs: Vec::new(),
+                deny_cidrs: vec!["127.0.0.0/8".to_string()],
+            }),
+            ..ntgw_ir::SecurityPolicyConfig::default()
+        }),
+        None,
+        None,
+    );
+    let (gateway_port, server) = start_security_policy_gateway(&snapshot).await;
+    wait_for_listener(gateway_port).await;
+
+    let mut client = TcpStream::connect(("127.0.0.1", gateway_port))
+        .await
+        .expect("connect gateway");
+    client
+        .write_all(
+            b"GET /unmatched HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("write request");
+    let response = read_http_response(&mut client).await.expect("response");
+    assert!(
+        response.starts_with("HTTP/1.1 403"),
+        "expected 403 for unmatched request, got: {response}"
+    );
+    stop_server(server);
+    assert_backend_not_contacted(backend_listener).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn route_rate_limit_security_policy_isolates_header_keys() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener
+        .local_addr()
+        .expect("backend addr")
+        .port();
+    let gateway_port = free_tcp_port();
+    let snapshot = security_policy_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        None,
+        Some(ntgw_ir::SecurityPolicyConfig {
+            rate_limit: vec![ntgw_ir::RateLimitRule {
+                scope: "route".to_string(),
+                requests_per_second: 1,
+                burst: 1,
+                key_type: "header".to_string(),
+                on_limit: "reject".to_string(),
+                key_header_name: "x-api-key".to_string(),
+            }],
+            ..ntgw_ir::SecurityPolicyConfig::default()
+        }),
+        None,
+    );
+    let backend = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut stream, _) = timeout(Duration::from_secs(2), backend_listener.accept())
+                .await
+                .expect("backend accept timeout")
+                .expect("backend accept");
+            let _ = read_http_headers(&mut stream).await.expect("backend request");
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                )
+                .await
+                .expect("backend response");
+        }
+    });
+    let (gateway_port, server) = start_security_policy_gateway(&snapshot).await;
+    wait_for_listener(gateway_port).await;
+
+    let mut first = TcpStream::connect(("127.0.0.1", gateway_port))
+        .await
+        .expect("connect gateway");
+    first
+        .write_all(
+            b"GET /protected HTTP/1.1\r\nHost: localhost\r\nX-Api-Key: client-a\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("write request");
+    let response = read_http_response(&mut first).await.expect("response");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+    let mut limited = TcpStream::connect(("127.0.0.1", gateway_port))
+        .await
+        .expect("connect gateway");
+    limited
+        .write_all(
+            b"GET /protected HTTP/1.1\r\nHost: localhost\r\nX-Api-Key: client-a\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("write request");
+    let response = read_http_response(&mut limited).await.expect("response");
+    assert!(
+        response.starts_with("HTTP/1.1 429"),
+        "expected 429 for second client-a request, got: {response}"
+    );
+
+    let mut other = TcpStream::connect(("127.0.0.1", gateway_port))
+        .await
+        .expect("connect gateway");
+    other
+        .write_all(
+            b"GET /protected HTTP/1.1\r\nHost: localhost\r\nX-Api-Key: client-b\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("write request");
+    let response = read_http_response(&mut other).await.expect("response");
+    assert!(
+        response.starts_with("HTTP/1.1 200"),
+        "different key must have an independent bucket: {response}"
+    );
+    stop_server(server);
+    backend.await.expect("backend task");
+}

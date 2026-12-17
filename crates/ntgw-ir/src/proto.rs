@@ -245,10 +245,12 @@ pub(super) fn security_policy_from_proto(
                 requests_per_second: r.requests_per_second,
                 burst: r.burst,
                 key_type,
+                // Queueing is not implemented for security-policy rate limits in the
+                // data plane, so Queue is mapped explicitly to rejection.
                 on_limit: match r.on_limit() {
                     proto::RateLimitAction::Reject => "reject".to_string(),
-                    proto::RateLimitAction::Queue => "queue".to_string(),
-                    _ => String::new(),
+                    proto::RateLimitAction::Queue => "reject".to_string(),
+                    _ => "reject".to_string(),
                 },
                 key_header_name: r.key_header_name,
             }

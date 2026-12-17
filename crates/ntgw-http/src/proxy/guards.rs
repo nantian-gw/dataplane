@@ -1,49 +1,23 @@
 use super::*;
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-use std::time::Instant;
 
-struct PolicyRateLimitBucket {
-    tokens: f64,
-    last_refill: Instant,
-}
-
-static POLICY_RATE_LIMIT_BUCKETS: LazyLock<Mutex<HashMap<String, PolicyRateLimitBucket>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn consume_policy_rate_limit(
-    key: String,
-    requests_per_second: u32,
-    burst: u32,
-    now: Instant,
-) -> bool {
-    let burst = if burst == 0 {
-        requests_per_second
-    } else {
-        burst
-    };
-    if requests_per_second == 0 || burst == 0 {
-        return true;
-    }
-    let mut buckets = match POLICY_RATE_LIMIT_BUCKETS.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let bucket = buckets.entry(key).or_insert_with(|| PolicyRateLimitBucket {
-        tokens: f64::from(burst),
-        last_refill: now,
-    });
-    let elapsed = now
-        .saturating_duration_since(bucket.last_refill)
-        .as_secs_f64();
-    bucket.tokens =
-        (bucket.tokens + elapsed * f64::from(requests_per_second)).min(f64::from(burst));
-    bucket.last_refill = now;
-    if bucket.tokens >= 1.0 {
-        bucket.tokens -= 1.0;
-        true
-    } else {
-        false
+fn policy_rate_limit_scope_key(
+    scope: &str,
+    namespace: &str,
+    listener_name: &str,
+    route_name: &str,
+    backend_name: Option<&str>,
+) -> String {
+    match scope {
+        "global" => "global".to_string(),
+        "listener" => format!("listener:{namespace}:{listener_name}"),
+        "route" => format!("route:{namespace}:{route_name}"),
+        "backend" => format!(
+            "backend:{namespace}:{}",
+            backend_name
+                .filter(|name| !name.is_empty())
+                .unwrap_or(route_name)
+        ),
+        _ => format!("route:{namespace}:{route_name}"),
     }
 }
 
@@ -53,16 +27,13 @@ fn security_policy_rate_limit_key(
     rule: &ntgw_ir::RateLimitRule,
     rule_index: usize,
 ) -> String {
-    let scope_key = match rule.scope.to_ascii_lowercase().as_str() {
-        "global" => "global".to_string(),
-        "listener" => route.listener_name.clone(),
-        "route" => route.route_name.clone(),
-        "backend" => route
-            .backend_name
-            .clone()
-            .unwrap_or_else(|| route.route_name.clone()),
-        _ => route.route_name.clone(),
-    };
+    let scope_key = policy_rate_limit_scope_key(
+        &rule.scope.to_ascii_lowercase(),
+        &route.route_namespace,
+        &route.listener_name,
+        &route.route_name,
+        route.backend_name.as_deref(),
+    );
     let key_type = rule.key_type.to_ascii_lowercase();
     let client_key = if key_type == "header" {
         session
@@ -70,12 +41,14 @@ fn security_policy_rate_limit_key(
             .headers
             .get(rule.key_header_name.as_str())
             .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(256).collect::<String>())
+            .unwrap_or_else(|| client_ip(session).unwrap_or_else(|| "unknown-client".to_string()))
     } else if key_type == "route" {
         format!("{}/{}", route.route_namespace, route.route_name)
     } else {
-        client_ip(session).unwrap_or_default()
+        client_ip(session).unwrap_or_else(|| "unknown-client".to_string())
     };
     format!(
         "{}:{}:{}:{}:{}:{}",
@@ -466,14 +439,28 @@ impl GatewayProxy {
         if policy.rate_limit.is_empty() {
             return Ok(true);
         }
-        let now = Instant::now();
-        for (index, rule) in policy.rate_limit.iter().enumerate() {
-            let key = security_policy_rate_limit_key(route, session, rule, index);
-            if !consume_policy_rate_limit(key, rule.requests_per_second, rule.burst, now) {
-                cache_selected_http_route_context(ctx, &self.access_log, route);
-                respond_rate_limited(session, ctx).await?;
-                return Ok(false);
-            }
+        let keys = policy
+            .rate_limit
+            .iter()
+            .enumerate()
+            .map(|(index, rule)| security_policy_rate_limit_key(route, session, rule, index))
+            .collect::<Vec<_>>();
+        // Security-policy rate limits do not implement queueing; both reject and
+        // queue actions reject the request once every configured bucket is checked.
+        let rules = policy
+            .rate_limit
+            .iter()
+            .zip(keys.iter())
+            .map(|(rule, key)| ntgw_observability::HttpPolicyRateLimitRule {
+                key,
+                requests_per_second: rule.requests_per_second,
+                burst: rule.burst,
+            })
+            .collect::<Vec<_>>();
+        if !self.rate_limit.try_acquire_policy(&rules) {
+            cache_selected_http_route_context(ctx, &self.access_log, route);
+            respond_rate_limited(session, ctx).await?;
+            return Ok(false);
         }
         ctx.rate_limit_applied = true;
         Ok(true)
@@ -509,7 +496,31 @@ async fn respond_rate_limited(
 
 #[cfg(test)]
 mod tests {
-    use super::route_budget_key_if_enabled;
+    use super::{policy_rate_limit_scope_key, route_budget_key_if_enabled};
+
+    #[test]
+    fn policy_rate_limit_scope_key_includes_namespace_and_scope_identity() {
+        assert_eq!(
+            policy_rate_limit_scope_key("route", "alpha", "gw/http", "orders", Some("backend")),
+            "route:alpha:orders"
+        );
+        assert_eq!(
+            policy_rate_limit_scope_key("route", "beta", "gw/http", "orders", Some("backend")),
+            "route:beta:orders"
+        );
+        assert_eq!(
+            policy_rate_limit_scope_key("listener", "alpha", "gw/http", "", None),
+            "listener:alpha:gw/http"
+        );
+        assert_eq!(
+            policy_rate_limit_scope_key("backend", "alpha", "gw/http", "orders", Some("payments")),
+            "backend:alpha:payments"
+        );
+        assert_eq!(
+            policy_rate_limit_scope_key("global", "alpha", "gw/http", "", None),
+            "global"
+        );
+    }
 
     #[test]
     fn route_budget_key_is_only_formatted_for_enabled_scope() {

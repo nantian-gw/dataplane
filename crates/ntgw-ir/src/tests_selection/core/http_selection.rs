@@ -203,6 +203,68 @@ fn select_http_backend_merges_listener_route_and_backend_security_policies() {
     let ip = policy.ip.expect("merged ip");
     assert_eq!(ip.allow_cidrs, vec!["10.1.0.0/16"]);
     assert!(ip.deny_cidrs.is_empty());
+    let filter_types = selected
+        .filters
+        .iter()
+        .map(|filter| filter.filter_type.as_str())
+        .collect::<Vec<_>>();
+    assert!(filter_types.contains(&"JwtAuth"));
+    assert!(filter_types.contains(&"CORS"));
+}
+
+#[test]
+fn security_policy_filters_include_jwt_cors_and_external_auth() {
+    let policy = crate::SecurityPolicyConfig {
+        authn: Some(crate::SecurityAuthNConfig {
+            jwt: Some(crate::JwtAuthConfig {
+                issuer: "https://issuer.example".to_string(),
+                jwks_url: "https://issuer.example/jwks".to_string(),
+                ..crate::JwtAuthConfig::default()
+            }),
+            ..crate::SecurityAuthNConfig::default()
+        }),
+        authz: Some(crate::SecurityAuthZConfig {
+            external: Some(crate::ExternalAuthConfig {
+                protocol: "HTTP".to_string(),
+                backend_ref: Some(backend_ref("default", "ext-auth", 8080)),
+                http: Some(crate::ExternalHttpAuth {
+                    path_prefix: "/verify".to_string(),
+                    headers_to_add: vec!["x-user".to_string()],
+                }),
+                ..crate::ExternalAuthConfig::default()
+            }),
+        }),
+        cors: Some(crate::SecurityCorsConfig {
+            allow_origins: vec!["https://app.example".to_string()],
+            allow_methods: vec!["GET".to_string()],
+            ..crate::SecurityCorsConfig::default()
+        }),
+        ..crate::SecurityPolicyConfig::default()
+    };
+
+    let filters = crate::security_policy_filters(&policy);
+    let jwt = filters
+        .iter()
+        .find(|filter| filter.filter_type == "JwtAuth")
+        .and_then(|filter| filter.jwt_auth.as_ref())
+        .expect("jwt filter");
+    assert_eq!(jwt.issuer.as_deref(), Some("https://issuer.example"));
+    assert_eq!(jwt.jwks_url, "https://issuer.example/jwks");
+
+    let cors = filters
+        .iter()
+        .find(|filter| filter.filter_type == "CORS")
+        .and_then(|filter| filter.cors.as_ref())
+        .expect("cors filter");
+    assert_eq!(cors.allow_origins, vec!["https://app.example"]);
+
+    let external = filters
+        .iter()
+        .find(|filter| filter.filter_type == "ExternalAuth")
+        .and_then(|filter| filter.external_auth.as_ref())
+        .expect("external auth filter");
+    assert_eq!(external.http.path, "/verify");
+    assert_eq!(external.http.allowed_headers, vec!["x-user"]);
 }
 
 #[test]

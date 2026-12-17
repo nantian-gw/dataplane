@@ -238,6 +238,14 @@ fn decodes_security_policy_from_listener_route_and_backend_proto() {
             }),
             ..Default::default()
         }),
+        rate_limit: vec![proto::RateLimitRule {
+            scope: proto::RateLimitScope::Route as i32,
+            requests_per_second: 10,
+            burst: 20,
+            key_type: "header".to_string(),
+            on_limit: proto::RateLimitAction::Queue as i32,
+            key_header_name: "x-client".to_string(),
+        }],
         ..Default::default()
     };
 
@@ -284,4 +292,19 @@ fn decodes_security_policy_from_listener_route_and_backend_proto() {
         .expect("backend basic auth policy");
     assert_eq!(backend_basic_auth.htpasswd_ref, "default/users");
     assert_eq!(backend_basic_auth.realm, "Backend");
+    let backend_rate_limit = snapshot.backends[0]
+        .security_policy
+        .as_ref()
+        .map(|policy| policy.rate_limit.as_slice())
+        .expect("backend rate limit policy");
+    assert_eq!(backend_rate_limit.len(), 1);
+    assert_eq!(backend_rate_limit[0].scope, "route");
+    assert_eq!(backend_rate_limit[0].requests_per_second, 10);
+    assert_eq!(backend_rate_limit[0].burst, 20);
+    assert_eq!(backend_rate_limit[0].key_type, "header");
+    assert_eq!(backend_rate_limit[0].key_header_name, "x-client");
+    assert_eq!(
+        backend_rate_limit[0].on_limit, "reject",
+        "Queue is mapped to reject because the data plane does not implement queueing"
+    );
 }

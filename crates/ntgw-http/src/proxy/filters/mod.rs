@@ -804,7 +804,7 @@ pub(crate) async fn do_request_filter(
         &proxy.access_log,
         &route.route_annotations,
     );
-    if cors::handle_cors_preflight(proxy, session, ctx, &route, filter_request).await? {
+    if handle_security_policy(proxy, session, ctx, &route, filter_request).await? {
         return Ok(true);
     }
     if let Some(direct_response) = direct_response_filter(&route.filters) {
@@ -825,9 +825,6 @@ pub(crate) async fn do_request_filter(
     }
 
     if redirect::handle_redirect(proxy, session, ctx, &route, &request, filter_request).await? {
-        return Ok(true);
-    }
-    if handle_security_policy(proxy, session, ctx, &route, filter_request).await? {
         return Ok(true);
     }
 

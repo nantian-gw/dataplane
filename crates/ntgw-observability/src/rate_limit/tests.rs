@@ -1,6 +1,12 @@
-use std::{thread::sleep, time::Duration};
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
-use super::{HttpRateLimitController, HttpRateLimitOptions};
+use super::{
+    HttpPolicyRateLimitRule, HttpRateLimitController, HttpRateLimitOptions,
+    POLICY_RATE_LIMIT_MAX_BUCKETS,
+};
 
 #[test]
 fn route_rate_limit_reports_route_scope_enabled_only_when_configured() {
@@ -130,4 +136,72 @@ fn listener_rejection_refunds_global_token_and_records_scope() {
         snapshot.rejected_listener_by_name.get("web").copied(),
         Some(1)
     );
+}
+
+#[test]
+fn policy_rate_limit_checks_all_buckets_before_consuming_any() {
+    let controller = HttpRateLimitController::new(HttpRateLimitOptions::default());
+    let now = Instant::now();
+    let first_rule = HttpPolicyRateLimitRule {
+        key: "route:alpha:orders:0:2:2:header:client-a",
+        requests_per_second: 1,
+        burst: 2,
+    };
+    let second_rule = HttpPolicyRateLimitRule {
+        key: "route:alpha:orders:1:1:1:header:client-a",
+        requests_per_second: 1,
+        burst: 1,
+    };
+    let both = [first_rule, second_rule];
+    assert!(controller.try_acquire_policy_at(&both, now));
+    assert!(!controller.try_acquire_policy_at(&both, now));
+
+    let first_only = [first_rule];
+    assert!(
+        controller.try_acquire_policy_at(&first_only, now),
+        "failed second rule must not consume a token from the first bucket"
+    );
+    assert!(!controller.try_acquire_policy_at(&first_only, now));
+}
+
+#[test]
+fn policy_rate_limit_refills_buckets_over_time() {
+    let controller = HttpRateLimitController::new(HttpRateLimitOptions::default());
+    let now = Instant::now();
+    let rules = [HttpPolicyRateLimitRule {
+        key: "route:alpha:orders:0:1:1:client:127.0.0.1",
+        requests_per_second: 1,
+        burst: 1,
+    }];
+    assert!(controller.try_acquire_policy_at(&rules, now));
+    assert!(!controller.try_acquire_policy_at(&rules, now));
+    assert!(controller.try_acquire_policy_at(&rules, now + Duration::from_secs(1)));
+}
+
+#[test]
+fn policy_rate_limit_buckets_are_bounded_and_expire() {
+    let controller = HttpRateLimitController::new(HttpRateLimitOptions::default());
+    let now = Instant::now();
+    for index in 0..=POLICY_RATE_LIMIT_MAX_BUCKETS {
+        let key = format!("route:alpha:orders:{index}:1:1:header:client");
+        let rules = [HttpPolicyRateLimitRule {
+            key: &key,
+            requests_per_second: 1,
+            burst: 1,
+        }];
+        assert!(controller.try_acquire_policy_at(&rules, now));
+    }
+    assert_eq!(
+        controller.policy.state.lock().buckets.len(),
+        POLICY_RATE_LIMIT_MAX_BUCKETS
+    );
+
+    let later = now + Duration::from_secs(301);
+    let fresh = [HttpPolicyRateLimitRule {
+        key: "route:alpha:orders:fresh:1:1:header:client",
+        requests_per_second: 1,
+        burst: 1,
+    }];
+    assert!(controller.try_acquire_policy_at(&fresh, later));
+    assert_eq!(controller.policy.state.lock().buckets.len(), 1);
 }
