@@ -1,7 +1,9 @@
 fn security_policy_http_snapshot(
     listener_port: u16,
     backend_port: u32,
-    policy: ntgw_ir::SecurityPolicyConfig,
+    listener_policy: Option<ntgw_ir::SecurityPolicyConfig>,
+    route_policy: Option<ntgw_ir::SecurityPolicyConfig>,
+    backend_policy: Option<ntgw_ir::SecurityPolicyConfig>,
 ) -> ntgw_ir::SharedSnapshot {
     let shared = Snapshot::shared();
     shared.store(Arc::new(Snapshot {
@@ -12,6 +14,7 @@ fn security_policy_http_snapshot(
             port: listener_port as u32,
             protocol: "LISTENER_PROTOCOL_HTTP".to_string(),
             attached_routes: vec!["default/route".to_string()],
+            security_policy: listener_policy,
             ..Listener::default()
         }],
         http_routes: vec![HttpRoute {
@@ -40,6 +43,7 @@ fn security_policy_http_snapshot(
                 }],
                 ..HttpRule::default()
             }],
+            security_policy: route_policy,
             ..HttpRoute::default()
         }],
         backends: vec![BackendCluster {
@@ -55,7 +59,7 @@ fn security_policy_http_snapshot(
             }],
             wasm_plugin: None,
             circuit_breaker: None,
-            security_policy: Some(policy),
+            security_policy: backend_policy,
         }],
         ..Snapshot::default()
     }));
@@ -116,13 +120,15 @@ async fn backend_ip_deny_security_policy_rejects_fast_path_eligible_request() {
     let snapshot = security_policy_http_snapshot(
         gateway_port,
         backend_port as u32,
-        ntgw_ir::SecurityPolicyConfig {
+        None,
+        None,
+        Some(ntgw_ir::SecurityPolicyConfig {
             ip: Some(ntgw_ir::SecurityIpConfig {
                 allow_cidrs: Vec::new(),
                 deny_cidrs: vec!["127.0.0.0/8".to_string()],
             }),
             ..ntgw_ir::SecurityPolicyConfig::default()
-        },
+        }),
     );
     let (gateway_port, server) = start_security_policy_gateway(&snapshot).await;
     wait_for_listener(gateway_port).await;
@@ -159,7 +165,9 @@ async fn backend_basic_auth_security_policy_rejects_fast_path_eligible_request()
     let snapshot = security_policy_http_snapshot(
         gateway_port,
         backend_port as u32,
-        ntgw_ir::SecurityPolicyConfig {
+        None,
+        None,
+        Some(ntgw_ir::SecurityPolicyConfig {
             authn: Some(ntgw_ir::SecurityAuthNConfig {
                 basic_auth: Some(ntgw_ir::BasicAuthConfig {
                     htpasswd_ref: "default/users".to_string(),
@@ -169,7 +177,106 @@ async fn backend_basic_auth_security_policy_rejects_fast_path_eligible_request()
                 ..ntgw_ir::SecurityAuthNConfig::default()
             }),
             ..ntgw_ir::SecurityPolicyConfig::default()
-        },
+        }),
+    );
+    let (gateway_port, server) = start_security_policy_gateway(&snapshot).await;
+    wait_for_listener(gateway_port).await;
+
+    let mut client = TcpStream::connect(("127.0.0.1", gateway_port))
+        .await
+        .expect("connect gateway");
+    client
+        .write_all(
+            b"GET /protected HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("write request");
+    let response = read_http_response(&mut client).await.expect("response");
+    assert!(
+        response.starts_with("HTTP/1.1 401"),
+        "expected 401, got: {response}"
+    );
+    assert!(
+        response
+            .to_ascii_lowercase()
+            .contains("www-authenticate: basic realm=\"restricted\"")
+    );
+    stop_server(server);
+    assert_backend_not_contacted(backend_listener).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listener_ip_deny_security_policy_rejects_fast_path_eligible_request() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener
+        .local_addr()
+        .expect("backend addr")
+        .port();
+    let gateway_port = free_tcp_port();
+    let snapshot = security_policy_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        Some(ntgw_ir::SecurityPolicyConfig {
+            ip: Some(ntgw_ir::SecurityIpConfig {
+                allow_cidrs: Vec::new(),
+                deny_cidrs: vec!["127.0.0.0/8".to_string()],
+            }),
+            ..ntgw_ir::SecurityPolicyConfig::default()
+        }),
+        None,
+        None,
+    );
+    let (gateway_port, server) = start_security_policy_gateway(&snapshot).await;
+    wait_for_listener(gateway_port).await;
+
+    let mut client = TcpStream::connect(("127.0.0.1", gateway_port))
+        .await
+        .expect("connect gateway");
+    client
+        .write_all(
+            b"GET /protected HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("write request");
+    let response = read_http_response(&mut client).await.expect("response");
+    assert!(
+        response.starts_with("HTTP/1.1 403"),
+        "expected 403, got: {response}"
+    );
+    stop_server(server);
+    assert_backend_not_contacted(backend_listener).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn route_basic_auth_security_policy_rejects_fast_path_eligible_request() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener
+        .local_addr()
+        .expect("backend addr")
+        .port();
+    let gateway_port = free_tcp_port();
+    let snapshot = security_policy_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        None,
+        Some(ntgw_ir::SecurityPolicyConfig {
+            authn: Some(ntgw_ir::SecurityAuthNConfig {
+                basic_auth: Some(ntgw_ir::BasicAuthConfig {
+                    htpasswd_ref: "default/users".to_string(),
+                    bcrypt: true,
+                    realm: "Restricted".to_string(),
+                }),
+                ..ntgw_ir::SecurityAuthNConfig::default()
+            }),
+            ..ntgw_ir::SecurityPolicyConfig::default()
+        }),
+        None,
     );
     let (gateway_port, server) = start_security_policy_gateway(&snapshot).await;
     wait_for_listener(gateway_port).await;
