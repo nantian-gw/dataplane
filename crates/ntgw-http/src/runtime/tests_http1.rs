@@ -5,5 +5,6 @@ include!("tests_http1/frontend_validation.rs");
 include!("tests_http1/https_misdirected.rs");
 include!("tests_http1/retries_and_limits.rs");
 include!("tests_http1/external_auth.rs");
+include!("tests_http1/security_policy_secrets.rs");
 include!("tests_http1/request_mirror.rs");
 include!("tests_http1/streaming.rs");

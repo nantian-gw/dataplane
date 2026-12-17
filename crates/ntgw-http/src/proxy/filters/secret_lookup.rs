@@ -5,7 +5,7 @@ pub(super) enum AuthSecretLookupError {
     EmptyRef,
     InvalidRef,
     NotFound,
-    Ambiguous,
+    MissingNamespace,
 }
 
 impl AuthSecretLookupError {
@@ -14,13 +14,15 @@ impl AuthSecretLookupError {
             Self::EmptyRef => "auth secret reference is empty",
             Self::InvalidRef => "auth secret reference is invalid",
             Self::NotFound => "auth secret was not found",
-            Self::Ambiguous => "auth secret reference is ambiguous",
+            Self::MissingNamespace => "auth secret lookup requires a policy namespace",
         }
     }
 }
 
-/// Resolve an auth secret reference. SecurityPolicy secret references are local
-/// to the policy namespace unless written as `<namespace>/<name>`.
+/// Resolve an auth secret reference. SecurityPolicy secret references are single
+/// names scoped to the policy namespace; cross-namespace references such as
+/// `<namespace>/<name>` are rejected, and a lookup without policy namespace
+/// context fails closed.
 pub(super) fn resolve_auth_secret<'a>(
     snapshot: &'a Snapshot,
     policy_namespace: &str,
@@ -30,36 +32,17 @@ pub(super) fn resolve_auth_secret<'a>(
     if secret_ref.is_empty() {
         return Err(AuthSecretLookupError::EmptyRef);
     }
-
-    if let Some((namespace, name)) = secret_ref.split_once('/') {
-        let namespace = namespace.trim();
-        let name = name.trim();
-        if namespace.is_empty() || name.is_empty() {
-            return Err(AuthSecretLookupError::InvalidRef);
-        }
-        return snapshot
-            .secret_material(namespace, name)
-            .ok_or(AuthSecretLookupError::NotFound);
+    if secret_ref.contains('/') {
+        return Err(AuthSecretLookupError::InvalidRef);
     }
 
     let policy_namespace = policy_namespace.trim();
-    if !policy_namespace.is_empty() {
-        return snapshot
-            .secret_material(policy_namespace, secret_ref)
-            .ok_or(AuthSecretLookupError::NotFound);
+    if policy_namespace.is_empty() {
+        return Err(AuthSecretLookupError::MissingNamespace);
     }
-
-    // Legacy snapshots without a policy namespace context: accept only an
-    // unambiguous match so secrets from another namespace are never used.
-    let mut matches = snapshot
-        .secrets
-        .iter()
-        .filter(|secret| secret.name == secret_ref);
-    match (matches.next(), matches.next()) {
-        (Some(secret), None) => Ok(secret),
-        (Some(_), Some(_)) => Err(AuthSecretLookupError::Ambiguous),
-        _ => Err(AuthSecretLookupError::NotFound),
-    }
+    snapshot
+        .secret_material(policy_namespace, secret_ref)
+        .ok_or(AuthSecretLookupError::NotFound)
 }
 
 #[cfg(test)]
@@ -89,11 +72,19 @@ mod tests {
             .expect("secret in policy namespace");
         assert_eq!(resolved.namespace, "team-a");
         assert_eq!(resolved.key_pem, "key-a");
+    }
 
-        let explicit = resolve_auth_secret(&snapshot, "team-a", "team-b/session-key")
-            .expect("explicit namespace/name reference");
-        assert_eq!(explicit.namespace, "team-b");
-        assert_eq!(explicit.key_pem, "key-b");
+    #[test]
+    fn rejects_cross_namespace_secret_refs() {
+        let snapshot = Snapshot {
+            secrets: vec![secret("team-b", "session-key", "key-b")],
+            ..Snapshot::default()
+        };
+
+        assert_eq!(
+            resolve_auth_secret(&snapshot, "team-a", "team-b/session-key").unwrap_err(),
+            AuthSecretLookupError::InvalidRef
+        );
     }
 
     #[test]
@@ -110,18 +101,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ambiguous_lookup_without_namespace_context() {
+    fn rejects_lookup_without_policy_namespace_context() {
         let snapshot = Snapshot {
-            secrets: vec![
-                secret("team-a", "session-key", "key-a"),
-                secret("team-b", "session-key", "key-b"),
-            ],
+            secrets: vec![secret("team-a", "session-key", "key-a")],
             ..Snapshot::default()
         };
 
         assert_eq!(
             resolve_auth_secret(&snapshot, "", "session-key").unwrap_err(),
-            AuthSecretLookupError::Ambiguous
+            AuthSecretLookupError::MissingNamespace
+        );
+        assert_eq!(
+            resolve_auth_secret(&snapshot, "  ", "session-key").unwrap_err(),
+            AuthSecretLookupError::MissingNamespace
         );
     }
 
@@ -139,6 +131,10 @@ mod tests {
         );
         assert_eq!(
             resolve_auth_secret(&snapshot, "team-a", "team-b/").unwrap_err(),
+            AuthSecretLookupError::InvalidRef
+        );
+        assert_eq!(
+            resolve_auth_secret(&snapshot, "team-a", "a/b/c").unwrap_err(),
             AuthSecretLookupError::InvalidRef
         );
     }
