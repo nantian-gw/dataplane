@@ -3,6 +3,7 @@ use pingora::http::ResponseHeader;
 use pingora::prelude::Session;
 
 use super::super::{GatewayProxy, RequestContext, SelectedHttpRoute};
+use super::secret_lookup::resolve_auth_secret;
 
 /// Handles HTTP Basic Authentication for a selected HTTP route.
 /// Returns `Ok(true)` if the request was handled (early return, e.g. denied),
@@ -67,18 +68,19 @@ pub(super) async fn handle_basic_auth(
         }
     };
 
-    // Load htpasswd from secrets
+    // Load htpasswd from secrets scoped to the policy namespace
     let snap = proxy.snapshot.load();
-    let htpasswd_content = snap
-        .secrets
-        .iter()
-        .find(|s| s.name == auth_config.htpasswd_ref)
-        .map(|s| s.htpasswd.as_str())
-        .unwrap_or("");
-    if htpasswd_content.is_empty() {
-        send_401(session, realm).await?;
-        return Ok(true);
-    }
+    let htpasswd_content = match load_htpasswd_secret(
+        &snap,
+        &route.security_policy_namespace,
+        &auth_config.htpasswd_ref,
+    ) {
+        Some(content) => content,
+        None => {
+            send_401(session, realm).await?;
+            return Ok(true);
+        }
+    };
 
     // Parse htpasswd lines: each line is "user:hash" (bcrypt hash)
     for line in htpasswd_content.lines() {
@@ -109,4 +111,60 @@ async fn send_401(session: &mut Session, realm: &str) -> pingora::Result<()> {
         .await?;
     session.write_response_body(None, true).await?;
     Ok(())
+}
+
+fn load_htpasswd_secret<'a>(
+    snapshot: &'a ntgw_ir::Snapshot,
+    policy_namespace: &str,
+    htpasswd_ref: &str,
+) -> Option<&'a str> {
+    resolve_auth_secret(snapshot, policy_namespace, htpasswd_ref)
+        .ok()
+        .map(|secret| secret.htpasswd.as_str())
+        .filter(|content| !content.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ntgw_ir::{SecretMaterial, Snapshot};
+
+    fn secret(namespace: &str, name: &str, htpasswd: &str) -> SecretMaterial {
+        SecretMaterial {
+            namespace: namespace.to_string(),
+            name: name.to_string(),
+            htpasswd: htpasswd.to_string(),
+            ..SecretMaterial::default()
+        }
+    }
+
+    #[test]
+    fn htpasswd_lookup_is_scoped_to_policy_namespace() {
+        let snapshot = Snapshot {
+            secrets: vec![
+                secret("team-a", "users", "alice:hash-a"),
+                secret("team-b", "users", "bob:hash-b"),
+            ],
+            ..Snapshot::default()
+        };
+
+        assert_eq!(
+            load_htpasswd_secret(&snapshot, "team-a", "users"),
+            Some("alice:hash-a")
+        );
+        assert_eq!(
+            load_htpasswd_secret(&snapshot, "team-b", "team-a/users"),
+            Some("alice:hash-a")
+        );
+    }
+
+    #[test]
+    fn missing_htpasswd_does_not_fall_back_to_other_namespace() {
+        let snapshot = Snapshot {
+            secrets: vec![secret("team-b", "users", "bob:hash-b")],
+            ..Snapshot::default()
+        };
+
+        assert_eq!(load_htpasswd_secret(&snapshot, "team-a", "users"), None);
+    }
 }

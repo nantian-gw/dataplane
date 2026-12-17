@@ -74,4 +74,5 @@ pub struct SelectedHttpRoute {
     pub backend_tls: Option<BackendTlsConfig>,
     pub route_policy: Option<RoutePolicyConfig>,
     pub security_policy: Option<SecurityPolicyConfig>,
+    pub security_policy_namespace: String,
 }

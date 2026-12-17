@@ -127,11 +127,14 @@ pub(super) fn select_http_route(
                 .as_ref()
                 .and_then(|item| item.session_persistence.clone())
         });
-        let security_policy = backend_name
+        let security_policy_backend = backend_name
             .as_deref()
-            .and_then(|name| snapshot.backend_index.get(name))
-            .and_then(|index| snapshot.backends.get(*index))
-            .and_then(|backend| backend.security_policy.clone());
+            .and_then(|name| snapshot.backend_cluster_by_name(name));
+        let security_policy =
+            security_policy_backend.and_then(|backend| backend.security_policy.clone());
+        let security_policy_namespace = security_policy_backend
+            .map(|backend| backend.namespace.clone())
+            .unwrap_or_default();
 
         SelectedHttpRoute {
             route_name: candidate.route.name.clone(),
@@ -159,6 +162,7 @@ pub(super) fn select_http_route(
                 .and_then(|item| item.listener.backend_tls.clone()),
             route_policy: None,
             security_policy,
+            security_policy_namespace,
         }
     })
 }
