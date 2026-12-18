@@ -8,6 +8,8 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs8::EncodePrivateKey;
 use rsa::traits::PublicKeyParts;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
 struct TestKeypair {
@@ -86,6 +88,52 @@ async fn start_jwks_server(keypair: &TestKeypair) -> SocketAddr {
         serve(listener, app).await.unwrap();
     });
     addr
+}
+
+struct CountingJwksServer {
+    addr: SocketAddr,
+    requests: Arc<AtomicUsize>,
+    fail: Arc<AtomicBool>,
+}
+
+async fn start_counting_jwks_server(keypair: &TestKeypair) -> CountingJwksServer {
+    let jwks_body = keypair.jwks_json();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let fail = Arc::new(AtomicBool::new(false));
+
+    let requests_handle = Arc::clone(&requests);
+    let fail_handle = Arc::clone(&fail);
+    let app = Router::new().route(
+        "/.well-known/jwks.json",
+        get(move || {
+            let body = jwks_body.clone();
+            let requests = Arc::clone(&requests_handle);
+            let fail = Arc::clone(&fail_handle);
+            async move {
+                requests.fetch_add(1, Ordering::SeqCst);
+                if fail.load(Ordering::SeqCst) {
+                    return (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(serde_json::json!({"error": "unavailable"})),
+                    );
+                }
+                let jwks: serde_json::Value = serde_json::from_str(&body).unwrap();
+                (axum::http::StatusCode::OK, axum::Json(jwks))
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        serve(listener, app).await.unwrap();
+    });
+
+    CountingJwksServer {
+        addr,
+        requests,
+        fail,
+    }
 }
 
 fn make_jwt_auth_filter(jwks_url: &str) -> JwtAuthFilter {
@@ -477,4 +525,142 @@ fn test_jwt_error_display() {
             .to_string()
             .contains("timeout")
     );
+}
+
+#[tokio::test]
+async fn test_cold_cache_unknown_kid_trigger_single_fetch() {
+    let keypair = TestKeypair::generate();
+    let server = start_counting_jwks_server(&keypair).await;
+    let jwks_url = format!("http://{}/.well-known/jwks.json", server.addr);
+
+    let filter = make_jwt_auth_filter(&jwks_url);
+    let validator = JwtValidator::new(&filter).unwrap();
+
+    let claims = serde_json::json!({"sub": "user-1", "exp": 9999999999_i64});
+    let token = keypair.sign_token_with_kid(&claims, "unknown-kid");
+
+    let result = validator.validate(&token, &[]).await;
+    assert!(
+        matches!(result, Err(JwtError::NoMatchingKey(_))),
+        "expected NoMatchingKey, got: {result:?}"
+    );
+    assert_eq!(
+        server.requests.load(Ordering::SeqCst),
+        1,
+        "cold-cache unknown-kid validation must not perform more than one fetch"
+    );
+}
+
+#[tokio::test]
+async fn test_unknown_kid_refresh_is_cooldown_bounded() {
+    let keypair = TestKeypair::generate();
+    let server = start_counting_jwks_server(&keypair).await;
+    let jwks_url = format!("http://{}/.well-known/jwks.json", server.addr);
+
+    let filter = make_jwt_auth_filter(&jwks_url);
+    let validator = JwtValidator::new(&filter).unwrap();
+
+    let valid_claims = serde_json::json!({"sub": "user-1", "exp": 9999999999_i64});
+    let valid_token = keypair.sign_token(&valid_claims);
+    validator.validate(&valid_token, &[]).await.unwrap();
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+
+    let unknown_claims = serde_json::json!({"sub": "attacker", "exp": 9999999999_i64});
+    let unknown_token = keypair.sign_token_with_kid(&unknown_claims, "unknown-kid");
+
+    for _ in 0..3 {
+        let result = validator.validate(&unknown_token, &[]).await;
+        assert!(
+            matches!(result, Err(JwtError::NoMatchingKey(_))),
+            "expected NoMatchingKey, got: {result:?}"
+        );
+    }
+    assert_eq!(
+        server.requests.load(Ordering::SeqCst),
+        2,
+        "unknown-kid requests must trigger at most one forced refresh per cooldown window"
+    );
+}
+
+#[tokio::test]
+async fn test_concurrent_unknown_kid_refresh_single_flight() {
+    let keypair = TestKeypair::generate();
+    let server = start_counting_jwks_server(&keypair).await;
+    let jwks_url = format!("http://{}/.well-known/jwks.json", server.addr);
+
+    let filter = make_jwt_auth_filter(&jwks_url);
+    let validator = Arc::new(JwtValidator::new(&filter).unwrap());
+
+    let valid_claims = serde_json::json!({"sub": "user-1", "exp": 9999999999_i64});
+    let valid_token = keypair.sign_token(&valid_claims);
+    validator.validate(&valid_token, &[]).await.unwrap();
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+
+    let unknown_claims = serde_json::json!({"sub": "attacker", "exp": 9999999999_i64});
+    let unknown_token = keypair.sign_token_with_kid(&unknown_claims, "unknown-kid");
+
+    let mut tasks = Vec::new();
+    for _ in 0..32 {
+        let validator = Arc::clone(&validator);
+        let token = unknown_token.clone();
+        tasks.push(tokio::spawn(async move {
+            validator.validate(&token, &[]).await
+        }));
+    }
+    for task in tasks {
+        let result = task.await.unwrap();
+        assert!(
+            matches!(result, Err(JwtError::NoMatchingKey(_))),
+            "expected NoMatchingKey, got: {result:?}"
+        );
+    }
+    assert_eq!(
+        server.requests.load(Ordering::SeqCst),
+        2,
+        "concurrent unknown-kid requests must share a single forced refresh"
+    );
+}
+
+#[tokio::test]
+async fn test_failed_refresh_validates_with_stale_cached_key() {
+    let keypair = TestKeypair::generate();
+    let server = start_counting_jwks_server(&keypair).await;
+    let jwks_url = format!("http://{}/.well-known/jwks.json", server.addr);
+
+    let filter = make_jwt_auth_filter(&jwks_url);
+    let validator = JwtValidator::new(&filter).unwrap();
+
+    let claims = serde_json::json!({"sub": "user-1", "exp": 9999999999_i64});
+    let token = keypair.sign_token(&claims);
+    validator.validate(&token, &[]).await.unwrap();
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+
+    server.fail.store(true, Ordering::SeqCst);
+    validator.cache.write().fetched_at = Instant::now() - validator.cache_ttl;
+
+    let result = validator.validate(&token, &[]).await;
+    assert!(
+        result.is_ok(),
+        "failed refresh must fall back to cached key, got: {result:?}"
+    );
+    assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+
+    let result = validator.validate(&token, &[]).await;
+    assert!(
+        result.is_ok(),
+        "cached key must remain usable while refresh is in failure cooldown, got: {result:?}"
+    );
+    assert_eq!(
+        server.requests.load(Ordering::SeqCst),
+        2,
+        "failed refresh retries must be throttled by cooldown"
+    );
+
+    server.fail.store(false, Ordering::SeqCst);
+    validator.cache.write().fetched_at = Instant::now() - validator.cache_ttl;
+    validator.refresh_state.lock().last_failure = None;
+
+    let result = validator.validate(&token, &[]).await;
+    assert!(result.is_ok(), "expected recovery, got: {result:?}");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 3);
 }
