@@ -44,7 +44,7 @@ ntgw-app (binary) — orchestrates everything
 ├── ntgw-config       — YAML config, file watching
 ├── ntgw-http         — HTTP/gRPC proxy (Pingora-based), filters, sessions, cache
 │   ├── ntgw-ai       — AI Gateway proxy (rate limiting, multi-format)
-│   ├── ntgw-wasm     — wasmtime 44 plugin engine
+│   ├── ntgw-wasm     — wasmtime 48 plugin engine
 │   │   └── ntgw-wasm-sdk
 │   ├── ntgw-ir       — Runtime IR, route matching, LB, fast-path
 │   │   └── ntgw-proto — Protobuf codegen
@@ -56,11 +56,11 @@ ntgw-app (binary) — orchestrates everything
 ```
 
 ### Key Dependencies
-- **Pingora 0.8.0** — Core proxy framework (Cloudflare). Used for HTTP/stream proxy runtime.
+- **Pingora 0.9.1** — Core proxy framework (Cloudflare). Used for HTTP/stream proxy runtime.
 - **tokio** (full) — Async runtime
 - **tonic** — gRPC (xDS client, ext auth)
 - **axum** — Admin API server
-- **wasmtime 44** — Wasm plugin engine
+- **wasmtime 48.0.11** — Wasm plugin engine
 - **OpenTelemetry** — Metrics and tracing
 
 ## Code Conventions
@@ -156,7 +156,7 @@ Use two distinct suffixes for configuration structs depending on where they are 
 
 ## Known Issues
 
-- **prometheus 0.13** is pinned (not workspace-managed) in `ntgw-http` and `ntgw-ai`. Upstream `pingora-core 0.8.0` pulls `prometheus 0.13.x` → `protobuf 2.x`. Tracked as `RUSTSEC-2024-0437` in `deny.toml` — the dataplane only exports Prometheus text format, no attacker-supplied protobuf parsing.
+- **`derivative 2.2.0` unmaintained (RUSTSEC-2024-0388)** — Transitive dependency of `pingora-core 0.9.1`. Proc-macro only, no runtime impact; informational advisory kept in `deny.toml` ignore until upstream removes it. `prometheus` is workspace-managed at 0.14.0 (protobuf 3.7.2), and the former `prometheus 0.13`/`protobuf 2.x` chain was removed with the Pingora 0.9.1 upgrade.
 - **camelCase YAML convention gap (P1)** — Dataplane config structs use `#[serde(rename_all = "camelCase")]`, meaning YAML keys are camelCase while Rust fields are snake_case. This is non-idiomatic for YAML configs (industry standard is snake_case). See [Config Naming Convention Gap](#config-naming-convention-gap) below for full audit and migration plan.
 - **Session persistence secret (P2)** — The default config (`SessionPersistenceConfig`) has empty `secret_key` and `secret_key_file` fields. Without configuring a shared secret, the dataplane auto-generates a key at startup and logs: `"session persistence using auto-generated key; configure sharedSecret or sharedSecretFile for multi-replica deployments"`. Impact: (1) single-instance restarts lose all active sessions, and (2) replicas cannot share session state. For multi-replica deployments, this is a **required** configuration item. The Helm chart provides `sessionPersistence.existingSecret` and `sessionPersistence.sharedSecret` in `values.yaml` to wire a pre-shared key.
 - **Large files (P2)** — 250 LOC soft cap is aspirational. After progressive splitting (2026-07-27), the following remain above 500 LOC as "split to the point of diminishing returns":
