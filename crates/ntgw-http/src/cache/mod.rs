@@ -166,7 +166,12 @@ impl CacheManager {
     ) -> CacheKey {
         let route = format!("{route_namespace}/{route_name}");
         let url = format!("https://{host}{path}");
-        CacheKey::new(route.as_bytes(), url.as_bytes(), "")
+        // Preserve the legacy hash by concatenating the old namespace (route) and
+        // primary (url) bytes, as recommended by pingora-cache's migration notes.
+        let mut primary = Vec::with_capacity(route.len() + url.len());
+        primary.extend_from_slice(route.as_bytes());
+        primary.extend_from_slice(url.as_bytes());
+        CacheKey::new(primary, "")
     }
 
     pub fn is_request_cacheable(req_header: &pingora::http::RequestHeader) -> bool {

@@ -63,6 +63,9 @@ pub(crate) fn ensure_rustls_provider() {
 
     INSTALL.get_or_init(|| {
         if CryptoProvider::get_default().is_none() {
+            // rustls 0.23.48+ deprecates the ring provider in favour of PQ-capable
+            // providers; tonic's `tls-ring` feature and our workspace still select ring.
+            #[allow(deprecated)]
             let _ = ring::default_provider().install_default();
         }
     });

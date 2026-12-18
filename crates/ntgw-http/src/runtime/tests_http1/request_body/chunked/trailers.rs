@@ -34,11 +34,10 @@ async fn http1_chunked_request_trailers_are_dropped_by_upstream_h1_runtime() {
             header_value(&request, "transfer-encoding").as_deref(),
             Some("chunked")
         );
-        assert_eq!(header_value(&request, "te").as_deref(), Some("trailers"));
-        assert_eq!(
-            header_value(&request, "trailer").as_deref(),
-            Some("x-checksum")
-        );
+        // pingora-proxy 0.9 strips standard hop-by-hop headers (including TE and
+        // Trailer) before forwarding the request upstream.
+        assert_eq!(header_value(&request, "te"), None);
+        assert_eq!(header_value(&request, "trailer"), None);
         let (body, trailers) = read_chunked_body_and_trailers(&mut stream).await?;
         assert_eq!(body, b"hello");
         assert_eq!(trailers, "\r\n");

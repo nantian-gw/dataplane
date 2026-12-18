@@ -70,6 +70,8 @@ impl Injector for RequestHeaderInjector<'_> {
         let Ok(header_value) = HeaderValue::from_str(&value) else {
             return;
         };
-        self.request.headers.insert(header_name, header_value);
+        let _ = self
+            .request
+            .insert_header(header_name.as_str().to_string(), header_value);
     }
 }

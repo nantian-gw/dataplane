@@ -44,21 +44,21 @@ opentelemetry = "0.31.0"
 opentelemetry-otlp = { version = "0.31.0", features = ["grpc-tonic", "trace"] }
 opentelemetry_sdk = { version = "0.31.0", features = ["rt-tokio", "trace"] }
 parking_lot = "0.12.3"
-pingora = { version = "0.8.1", default-features = false, features = ["proxy", "openssl", "cache"] }
-pingora-cache = "0.8.0"
+pingora = { version = "0.9.1", default-features = false, features = ["proxy", "openssl", "cache"] }
+pingora-cache = "0.9.1"
 prost = "0.14.1"
 prost-types = "0.14.1"
 proptest = "1.6.0"
 thiserror = "2"
 regex = "1.12.2"
 serde = { version = "1.0.219", features = ["derive"] }
-serde_json = "1.0.150"
+serde_json = "1.0.157"
 serde_yaml = "0.9.34"
 sha2 = "0.10.8"
 socket2 = "0.6.4"
 stats_alloc = "0.1.10"
 subtle = "2.6.1"
-tokio = { version = "1.52.3", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "io-util"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "io-util"] }
 tokio-stream = "0.1.17"
 tonic = { version = "0.14.1", features = ["transport", "tls-native-roots", "tls-ring", "gzip"] }
 tonic-build = "0.14.1"
@@ -67,7 +67,7 @@ tracing = "0.1.41"
 tracing-appender = "0.2.3"
 tracing-opentelemetry = "0.32.0"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt", "json"] }
-rustls = { version = "0.23.39", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 zeroize = { version = "1", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }
