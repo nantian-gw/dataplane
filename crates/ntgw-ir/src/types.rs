@@ -907,11 +907,13 @@ pub struct OidcAuthConfig {
     pub provider_jwks_url: String,
     pub provider_userinfo_url: String,
     pub client_id: String,
+    /// Secret name in the policy namespace. Cross-namespace `<namespace>/<name>` refs are rejected.
     pub client_secret_ref: String,
     pub callback_path: String,
     #[serde(default)]
     pub scopes: Vec<String>,
     pub redirect_url: String,
+    /// Secret name in the policy namespace. Cross-namespace `<namespace>/<name>` refs are rejected.
     pub session_signing_key_ref: String,
     pub session_cookie_name: String,
     pub session_ttl_secs: i32,
@@ -919,6 +921,7 @@ pub struct OidcAuthConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BasicAuthConfig {
+    /// Secret name in the policy namespace. Cross-namespace `<namespace>/<name>` refs are rejected.
     pub htpasswd_ref: String,
     pub bcrypt: bool,
     pub realm: String,

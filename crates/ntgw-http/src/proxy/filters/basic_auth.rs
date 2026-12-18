@@ -3,6 +3,7 @@ use pingora::http::ResponseHeader;
 use pingora::prelude::Session;
 
 use super::super::{GatewayProxy, RequestContext, SelectedHttpRoute};
+use super::secret_lookup::resolve_auth_secret;
 
 /// Handles HTTP Basic Authentication for a selected HTTP route.
 /// Returns `Ok(true)` if the request was handled (early return, e.g. denied),
@@ -67,18 +68,24 @@ pub(super) async fn handle_basic_auth(
         }
     };
 
-    // Load htpasswd from secrets
+    // Load htpasswd from secrets scoped to the policy namespace
     let snap = proxy.snapshot.load();
-    let htpasswd_content = snap
-        .secrets
-        .iter()
-        .find(|s| s.name == auth_config.htpasswd_ref)
-        .map(|s| s.htpasswd.as_str())
-        .unwrap_or("");
-    if htpasswd_content.is_empty() {
-        send_401(session, realm).await?;
-        return Ok(true);
-    }
+    let htpasswd_content = match load_htpasswd_secret(
+        &snap,
+        &route.security_policy_namespace,
+        &auth_config.htpasswd_ref,
+    ) {
+        Ok(content) => content,
+        Err(message) => {
+            tracing::warn!(
+                target: "basic_auth_filter",
+                error = %message,
+                "basic auth htpasswd secret unavailable"
+            );
+            send_503(session).await?;
+            return Ok(true);
+        }
+    };
 
     // Parse htpasswd lines: each line is "user:hash" (bcrypt hash)
     for line in htpasswd_content.lines() {
@@ -109,4 +116,92 @@ async fn send_401(session: &mut Session, realm: &str) -> pingora::Result<()> {
         .await?;
     session.write_response_body(None, true).await?;
     Ok(())
+}
+
+async fn send_503(session: &mut Session) -> pingora::Result<()> {
+    let mut response = ResponseHeader::build(503, None)?;
+    response.insert_header("content-length", "0")?;
+    session
+        .write_response_header(Box::new(response), false)
+        .await?;
+    session.write_response_body(None, true).await?;
+    Ok(())
+}
+
+fn load_htpasswd_secret<'a>(
+    snapshot: &'a ntgw_ir::Snapshot,
+    policy_namespace: &str,
+    htpasswd_ref: &str,
+) -> Result<&'a str, &'static str> {
+    let secret = resolve_auth_secret(snapshot, policy_namespace, htpasswd_ref)
+        .map_err(|error| error.message())?;
+    if secret.htpasswd.trim().is_empty() {
+        return Err("htpasswd secret is empty");
+    }
+    Ok(secret.htpasswd.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ntgw_ir::{SecretMaterial, Snapshot};
+
+    fn secret(namespace: &str, name: &str, htpasswd: &str) -> SecretMaterial {
+        SecretMaterial {
+            namespace: namespace.to_string(),
+            name: name.to_string(),
+            htpasswd: htpasswd.to_string(),
+            ..SecretMaterial::default()
+        }
+    }
+
+    #[test]
+    fn htpasswd_lookup_is_scoped_to_policy_namespace() {
+        let snapshot = Snapshot {
+            secrets: vec![
+                secret("team-a", "users", "alice:hash-a"),
+                secret("team-b", "users", "bob:hash-b"),
+            ],
+            ..Snapshot::default()
+        };
+
+        assert_eq!(
+            load_htpasswd_secret(&snapshot, "team-a", "users"),
+            Ok("alice:hash-a")
+        );
+        assert_eq!(
+            load_htpasswd_secret(&snapshot, "team-b", "team-a/users"),
+            Err("auth secret reference is invalid")
+        );
+    }
+
+    #[test]
+    fn missing_htpasswd_does_not_fall_back_to_other_namespace() {
+        let snapshot = Snapshot {
+            secrets: vec![secret("team-b", "users", "bob:hash-b")],
+            ..Snapshot::default()
+        };
+
+        assert_eq!(
+            load_htpasswd_secret(&snapshot, "team-a", "users"),
+            Err("auth secret was not found")
+        );
+    }
+
+    #[test]
+    fn empty_policy_namespace_or_htpasswd_is_rejected() {
+        let snapshot = Snapshot {
+            secrets: vec![secret("team-a", "empty", "   ")],
+            ..Snapshot::default()
+        };
+
+        assert_eq!(
+            load_htpasswd_secret(&snapshot, "", "empty"),
+            Err("auth secret lookup requires a policy namespace")
+        );
+        assert_eq!(
+            load_htpasswd_secret(&snapshot, "team-a", "empty"),
+            Err("htpasswd secret is empty")
+        );
+    }
 }

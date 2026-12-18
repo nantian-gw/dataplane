@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::{GatewayProxy, RequestContext, SelectedHttpRoute};
+use super::secret_lookup::resolve_auth_secret;
 use crate::filters::build_redirect_response;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -45,15 +46,27 @@ pub(super) async fn handle_oidc(
         return handle_oidc_callback(proxy, session, ctx, route, oidc_config).await;
     }
 
-    // Load session signing key from snapshot for verification
-    let signing_key = {
-        let snap = proxy.snapshot.load();
-        snap.secrets
-            .iter()
-            .find(|s| s.name == oidc_config.session_signing_key_ref)
-            .map(|s| s.key_pem.as_str())
-            .unwrap_or("")
-            .to_string()
+    // Load session signing key from snapshot for verification; fail closed if
+    // the key is missing or empty instead of accepting cookies signed with "".
+    let signing_key = match load_session_signing_key(proxy, route, oidc_config) {
+        Ok(signing_key) => signing_key,
+        Err(message) => {
+            tracing::warn!(
+                target: "oidc_filter",
+                error = %message,
+                "OIDC session signing key unavailable"
+            );
+            send_oidc_error(
+                proxy,
+                session,
+                ctx,
+                route,
+                503,
+                "OIDC authentication misconfigured",
+            )
+            .await?;
+            return Ok(true);
+        }
     };
 
     // Check for existing valid session cookie
@@ -93,15 +106,27 @@ async fn handle_oidc_callback(
         }
     };
 
-    // Load client secret from snapshot
-    let client_secret = {
-        let snap = proxy.snapshot.load();
-        snap.secrets
-            .iter()
-            .find(|s| s.name == oidc_config.client_secret_ref)
-            .map(|s| s.oidc_client_secret.as_str())
-            .unwrap_or("")
-            .to_string()
+    // Load client secret from snapshot; an empty secret must not be sent to
+    // the token endpoint.
+    let client_secret = match load_oidc_client_secret(proxy, route, oidc_config) {
+        Ok(client_secret) => client_secret,
+        Err(message) => {
+            tracing::warn!(
+                target: "oidc_filter",
+                error = %message,
+                "OIDC client secret unavailable"
+            );
+            send_oidc_error(
+                proxy,
+                session,
+                ctx,
+                route,
+                503,
+                "OIDC authentication misconfigured",
+            )
+            .await?;
+            return Ok(true);
+        }
     };
 
     // Exchange authorization code for tokens
@@ -127,14 +152,25 @@ async fn handle_oidc_callback(
     };
 
     // Load session signing key for creating the cookie
-    let signing_key = {
-        let snap = proxy.snapshot.load();
-        snap.secrets
-            .iter()
-            .find(|s| s.name == oidc_config.session_signing_key_ref)
-            .map(|s| s.key_pem.as_str())
-            .unwrap_or("")
-            .to_string()
+    let signing_key = match load_session_signing_key(proxy, route, oidc_config) {
+        Ok(signing_key) => signing_key,
+        Err(message) => {
+            tracing::warn!(
+                target: "oidc_filter",
+                error = %message,
+                "OIDC session signing key unavailable"
+            );
+            send_oidc_error(
+                proxy,
+                session,
+                ctx,
+                route,
+                503,
+                "OIDC authentication misconfigured",
+            )
+            .await?;
+            return Ok(true);
+        }
     };
 
     // Create signed session cookie
@@ -342,6 +378,10 @@ fn hash_token(token: &str) -> String {
 }
 
 fn verify_session(cookie_value: &str, signing_key: &str) -> bool {
+    if signing_key.trim().is_empty() {
+        return false;
+    }
+
     let parts: Vec<&str> = cookie_value.splitn(2, '.').collect();
     if parts.len() != 2 {
         return false;
@@ -373,6 +413,9 @@ fn verify_session(cookie_value: &str, signing_key: &str) -> bool {
         Ok(s) => s,
         Err(_) => return false,
     };
+    if session.sub.trim().is_empty() || session.access_token_hash.trim().is_empty() {
+        return false;
+    }
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -386,7 +429,7 @@ fn create_session_cookie(
     payload: &OidcSessionPayload,
     signing_key: &str,
 ) -> Result<String, String> {
-    if signing_key.is_empty() {
+    if signing_key.trim().is_empty() {
         return Err("session signing key not found".to_string());
     }
 
@@ -402,6 +445,50 @@ fn create_session_cookie(
     let encoded_signature = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature);
 
     Ok(format!("{encoded_payload}.{encoded_signature}"))
+}
+
+fn resolve_session_signing_key(
+    snapshot: &ntgw_ir::Snapshot,
+    policy_namespace: &str,
+    oidc_config: &OidcAuthConfig,
+) -> Result<String, String> {
+    let secret = resolve_auth_secret(
+        snapshot,
+        policy_namespace,
+        &oidc_config.session_signing_key_ref,
+    )
+    .map_err(|error| format!("session signing key not configured: {}", error.message()))?;
+    if secret.key_pem.trim().is_empty() {
+        return Err("session signing key is empty".to_string());
+    }
+    Ok(secret.key_pem.clone())
+}
+
+fn load_session_signing_key(
+    proxy: &GatewayProxy,
+    route: &SelectedHttpRoute,
+    oidc_config: &OidcAuthConfig,
+) -> Result<String, String> {
+    let snapshot = proxy.snapshot.load();
+    resolve_session_signing_key(&snapshot, &route.security_policy_namespace, oidc_config)
+}
+
+fn load_oidc_client_secret(
+    proxy: &GatewayProxy,
+    route: &SelectedHttpRoute,
+    oidc_config: &OidcAuthConfig,
+) -> Result<String, String> {
+    let snapshot = proxy.snapshot.load();
+    let secret = resolve_auth_secret(
+        &snapshot,
+        &route.security_policy_namespace,
+        &oidc_config.client_secret_ref,
+    )
+    .map_err(|error| format!("OIDC client secret not configured: {}", error.message()))?;
+    if secret.oidc_client_secret.trim().is_empty() {
+        return Err("OIDC client secret is empty".to_string());
+    }
+    Ok(secret.oidc_client_secret.clone())
 }
 
 fn extract_cookie(request: &pingora::http::RequestHeader, cookie_name: &str) -> Option<String> {
@@ -503,5 +590,150 @@ impl JwtClaims {
                 .map(|d| d.as_secs() + 3600)
                 .unwrap_or(0)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+    use ntgw_ir::{SecretMaterial, Snapshot};
+
+    fn now_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn forged_cookie(payload: &OidcSessionPayload, signing_key: &str) -> String {
+        let payload_json = serde_json::to_vec(payload).expect("serialize payload");
+        let mut mac = HmacSha256::new_from_slice(signing_key.as_bytes()).expect("hmac key");
+        mac.update(&payload_json);
+        let signature = mac.finalize().into_bytes();
+        let encoded_payload =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&payload_json);
+        let encoded_signature = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature);
+        format!("{encoded_payload}.{encoded_signature}")
+    }
+
+    fn oidc_config() -> OidcAuthConfig {
+        OidcAuthConfig {
+            client_secret_ref: "oidc-client".to_string(),
+            session_signing_key_ref: "session-key".to_string(),
+            ..OidcAuthConfig::default()
+        }
+    }
+
+    fn secret(namespace: &str, name: &str, key_pem: &str, client_secret: &str) -> SecretMaterial {
+        SecretMaterial {
+            namespace: namespace.to_string(),
+            name: name.to_string(),
+            key_pem: key_pem.to_string(),
+            oidc_client_secret: client_secret.to_string(),
+            ..SecretMaterial::default()
+        }
+    }
+
+    #[test]
+    fn rejects_cookie_forged_with_empty_signature_key() {
+        let cookie = forged_cookie(
+            &OidcSessionPayload {
+                sub: "attacker".to_string(),
+                exp: now_secs() + 3600,
+                access_token_hash: "hash".to_string(),
+            },
+            "",
+        );
+
+        assert!(!verify_session(&cookie, ""));
+        assert!(!verify_session(&cookie, "   "));
+        assert!(!verify_session(&cookie, "configured-key"));
+    }
+
+    #[test]
+    fn accepts_cookie_signed_with_configured_key() {
+        let payload = OidcSessionPayload {
+            sub: "user-1".to_string(),
+            exp: now_secs() + 3600,
+            access_token_hash: "hash".to_string(),
+        };
+        let cookie = create_session_cookie(&payload, "configured-key").expect("cookie");
+
+        assert!(verify_session(&cookie, "configured-key"));
+        assert!(!verify_session(&cookie, "other-key"));
+    }
+
+    #[test]
+    fn rejects_session_payload_with_missing_identity_fields() {
+        let cookie = forged_cookie(
+            &OidcSessionPayload {
+                sub: String::new(),
+                exp: now_secs() + 3600,
+                access_token_hash: "hash".to_string(),
+            },
+            "configured-key",
+        );
+        assert!(!verify_session(&cookie, "configured-key"));
+
+        let cookie = forged_cookie(
+            &OidcSessionPayload {
+                sub: "user-1".to_string(),
+                exp: now_secs() + 3600,
+                access_token_hash: String::new(),
+            },
+            "configured-key",
+        );
+        assert!(!verify_session(&cookie, "configured-key"));
+    }
+
+    #[test]
+    fn rejects_empty_signing_key_when_creating_session_cookie() {
+        let payload = OidcSessionPayload {
+            sub: "user-1".to_string(),
+            exp: now_secs() + 3600,
+            access_token_hash: "hash".to_string(),
+        };
+
+        assert!(create_session_cookie(&payload, "").is_err());
+        assert!(create_session_cookie(&payload, "  \t").is_err());
+    }
+
+    #[test]
+    fn missing_signing_key_secret_fails_closed() {
+        let snapshot = Snapshot {
+            secrets: vec![secret("team-b", "session-key", "key-b", "client-b")],
+            ..Snapshot::default()
+        };
+
+        let result = resolve_session_signing_key(&snapshot, "team-a", &oidc_config());
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn signing_key_lookup_is_namespace_scoped() {
+        let snapshot = Snapshot {
+            secrets: vec![
+                secret("team-a", "session-key", "key-a", "client-a"),
+                secret("team-b", "session-key", "key-b", "client-b"),
+            ],
+            ..Snapshot::default()
+        };
+
+        let key = resolve_session_signing_key(&snapshot, "team-a", &oidc_config())
+            .expect("signing key in policy namespace");
+        assert_eq!(key, "key-a");
+
+        let cookie = create_session_cookie(
+            &OidcSessionPayload {
+                sub: "user-1".to_string(),
+                exp: now_secs() + 3600,
+                access_token_hash: "hash".to_string(),
+            },
+            &key,
+        )
+        .expect("cookie");
+        assert!(verify_session(&cookie, &key));
+        assert!(!verify_session(&cookie, "key-b"));
     }
 }

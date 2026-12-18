@@ -36,6 +36,7 @@ fn route_policy_body_limit_override() {
         backend_tls: None,
         route_policy: Some(route_policy),
         security_policy: None,
+        security_policy_namespace: String::new(),
     };
 
     let global_default: usize = 10 * 1024 * 1024;
@@ -71,6 +72,7 @@ fn route_policy_body_limit_falls_back_to_global() {
         backend_tls: None,
         route_policy: None,
         security_policy: None,
+        security_policy_namespace: String::new(),
     };
 
     let global_default: usize = 10 * 1024 * 1024;
@@ -113,6 +115,7 @@ fn route_policy_body_limit_none_uses_global() {
         backend_tls: None,
         route_policy: Some(route_policy),
         security_policy: None,
+        security_policy_namespace: String::new(),
     };
 
     let global_default: usize = 10 * 1024 * 1024;

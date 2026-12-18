@@ -6,6 +6,7 @@ mod ip_filter;
 mod jwt;
 mod oidc;
 mod redirect;
+mod secret_lookup;
 pub(crate) use self::helpers::*;
 
 use bytes::Bytes;

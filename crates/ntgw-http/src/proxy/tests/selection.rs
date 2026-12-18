@@ -60,6 +60,7 @@ fn selected_backend_from_http_route_preserves_success_fields() {
         backend_tls: None,
         route_policy: None,
         security_policy: None,
+        security_policy_namespace: String::new(),
     };
 
     let selected = selected_backend_from_http_route(route, true)
@@ -106,6 +107,7 @@ fn selected_backend_from_http_route_drops_annotations_when_access_log_disabled()
         backend_tls: None,
         route_policy: None,
         security_policy: None,
+        security_policy_namespace: String::new(),
     };
 
     let selected = selected_backend_from_http_route(route, false)
@@ -135,6 +137,7 @@ fn selected_backend_from_http_route_forwards_backend_error() {
         backend_tls: None,
         route_policy: None,
         security_policy: None,
+        security_policy_namespace: String::new(),
     };
 
     let err = selected_backend_from_http_route(route, true).expect_err("backend error");
