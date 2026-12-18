@@ -29,7 +29,7 @@ pub(super) async fn terminate_tls(
     let acceptor = build_tls_acceptor(terminate)?;
     let callbacks: pingora::listeners::TlsAcceptCallbacks =
         Box::new(DynamicTlsCertificates::new(terminate.identities.clone()));
-    Ok(handshake_with_callback(&acceptor, downstream, &callbacks).await?)
+    Ok(handshake_with_callback(&acceptor, downstream, callbacks.as_ref()).await?)
 }
 
 fn build_tls_acceptor(terminate: &TerminateSurface) -> Result<SslAcceptor, SharedTlsError> {

@@ -30,3 +30,4 @@ parking_lot = { workspace = true }
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["rt-tokio", "trace", "testing"] }
 tracing-subscriber = { workspace = true }
+wat.workspace = true

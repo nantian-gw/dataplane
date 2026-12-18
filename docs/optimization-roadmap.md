@@ -333,6 +333,7 @@ Baseline（2026-07-10，`ntgw-bench` 新增 `wasm_hook_empty_invoke` / `wasm_hoo
 - `ResourceLimiter::table_growing` 从无条件 `Ok(true)` 改为按 `PluginContext::table_elements_limit` 门控；`invoke_hook` 用 `engine::MAX_WASM_TABLE_ELEMENTS`（10_000）设定。
 - 新增 `engine::MAX_WASM_MODULE_BYTES`（32 MiB），在三处 load 路径（`load_plugin`、`load_or_update`、`AISandbox::load_module`）编译前检查，超限返回 `LoadFailed`。
 - `global_engine_config` 关闭 `wasm_component_model` 和 `wasm_multi_memory`：加载器只用核心 `Module`、host 只取单个 `"memory"` export，关掉纯减攻击面/编译成本，不影响现有插件（集成测试 `test_load_and_invoke_plugin` 仍通过）。
+- 上游 wasmtime 升级到 48.0.11（2026-12-17）：修复 2026-12-04 批次 RUSTSEC-2026-0637..0644 公告；48.0.11 是与仓库固定 Rust 1.96.0 工具链兼容的最新已修复版本（50.0.4/51.0.1 需要 Rust 1.97.0，49.x 未修复 0642/0643）。
 - 新增单测：table/memory limiter 门控、oversized module 拒绝。
 
 已确认无需再做（roadmap 已过时）：
@@ -565,6 +566,7 @@ if !ctx.method.eq_ignore_ascii_case("GET") && !ctx.method.eq_ignore_ascii_case("
 - 对 `cargo audit` 可配置只做 advisory 检查，或接受网络不稳定导致的非强制 job。
 - 发布容器时增加 Trivy/Grype 扫描和 SBOM。
 - 跟踪 Pingora/prometheus/protobuf 升级窗口。
+  - 已解决（Pingora 0.9.1 升级）：`pingora-core 0.9.1` 不再依赖 `prometheus 0.13`/`protobuf 2.x`（工作区使用 `prometheus 0.14.0` → `protobuf 3.7.2`），`RUSTSEC-2024-0437` 与 `RUSTSEC-2025-0069`（`daemonize`）的 ignore 已从 `deny.toml` 移除；`derivative 2.2.0`（`RUSTSEC-2024-0388`）仍为 `pingora-core 0.9.1` 的传递依赖，保留其 ignore 直至上游移除。
 
 参考：
 
@@ -694,8 +696,8 @@ if !ctx.method.eq_ignore_ascii_case("GET") && !ctx.method.eq_ignore_ascii_case("
 - `cargo audit`
   - 结果：未完整成功。
   - 原因：crates.io yanked 检查多次返回 `403 Forbidden` 或 timeout。
-  - 仍报告：`RUSTSEC-2024-0437`，`protobuf 2.28.0` 经 `prometheus 0.13.4 -> pingora` 引入。
-  - 备注：该风险已在 `deny.toml` 中有例外说明。
+  - 仍报告：`RUSTSEC-2024-0437`，`protobuf 2.28.0` 经 `prometheus 0.13.4 -> pingora` 引入。（已由 Pingora 0.9.1 升级解决：当前解析 `protobuf 3.7.2`，该链路不存在。）
+  - 备注：该风险已随 Pingora 0.9.1 升级移除，`deny.toml` 不再需要该例外。
 
 ## 推荐拆分顺序
 
