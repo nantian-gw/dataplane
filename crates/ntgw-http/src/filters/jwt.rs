@@ -1,11 +1,15 @@
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use ntgw_ir::{ClaimToHeader, JwtAuthFilter};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant};
+use tokio::sync::Mutex as AsyncMutex;
+
+/// Upper bound for the forced-refresh cooldown triggered by unknown `kid` values.
+const MAX_FORCED_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub(crate) enum JwtError {
@@ -48,12 +52,26 @@ struct KeyCache {
     fetched_at: Instant,
 }
 
+#[derive(Default)]
+struct RefreshState {
+    last_forced_attempt: Option<Instant>,
+    last_failure: Option<(Instant, String)>,
+}
+
+enum RefreshTrigger {
+    Expired,
+    UnknownKid(String),
+}
+
 pub(crate) struct JwtValidator {
     jwks_url: String,
     issuer: Option<String>,
     audience: Option<String>,
     cache: RwLock<KeyCache>,
     cache_ttl: Duration,
+    refresh_cooldown: Duration,
+    refresh_lock: AsyncMutex<()>,
+    refresh_state: Mutex<RefreshState>,
     http_client: reqwest::Client,
 }
 
@@ -65,6 +83,7 @@ impl JwtValidator {
             .map_err(|e| JwtError::JwksFetchFailed(format!("failed to build HTTP client: {e}")))?;
 
         let cache_ttl = Duration::from_secs(filter.cache_ttl_secs.unwrap_or(3600));
+        let refresh_cooldown = cache_ttl.min(MAX_FORCED_REFRESH_COOLDOWN);
 
         Ok(Self {
             jwks_url: filter.jwks_url.clone(),
@@ -76,6 +95,9 @@ impl JwtValidator {
                 fetched_at: Instant::now() - cache_ttl,
             }),
             cache_ttl,
+            refresh_cooldown,
+            refresh_lock: AsyncMutex::new(()),
+            refresh_state: Mutex::new(RefreshState::default()),
             http_client,
         })
     }
@@ -88,11 +110,109 @@ impl JwtValidator {
         Ok(self.cache.read().keys.get(kid).cloned())
     }
 
-    async fn get_key_with_refresh(&self, kid: &str) -> Result<DecodingKey, JwtError> {
+    fn cache_is_empty(&self) -> bool {
+        self.cache.read().keys.is_empty()
+    }
+
+    fn failure_within_cooldown(&self) -> Option<String> {
+        let state = self.refresh_state.lock();
+        state.last_failure.as_ref().and_then(|(at, message)| {
+            (at.elapsed() < self.refresh_cooldown).then(|| message.clone())
+        })
+    }
+
+    fn forced_refresh_within_cooldown(&self) -> bool {
+        self.refresh_state
+            .lock()
+            .last_forced_attempt
+            .is_some_and(|at| at.elapsed() < self.refresh_cooldown)
+    }
+
+    fn cooldown_skip(&self, trigger: &RefreshTrigger) -> Result<(), JwtError> {
+        if matches!(trigger, RefreshTrigger::Expired)
+            && self.cache_is_empty()
+            && let Some((_, message)) = self.refresh_state.lock().last_failure.clone()
+        {
+            return Err(JwtError::JwksFetchFailed(message));
+        }
+        Ok(())
+    }
+
+    async fn refresh_jwks(&self, trigger: RefreshTrigger) -> Result<(), JwtError> {
+        let forced = matches!(trigger, RefreshTrigger::UnknownKid(_));
+
+        if self.failure_within_cooldown().is_some()
+            || (forced && self.forced_refresh_within_cooldown())
+        {
+            return self.cooldown_skip(&trigger);
+        }
+
+        let _guard = self.refresh_lock.lock().await;
+
+        let already_satisfied = match &trigger {
+            RefreshTrigger::Expired => !self.needs_refresh(),
+            RefreshTrigger::UnknownKid(kid) => self.get_key(kid)?.is_some(),
+        };
+        if already_satisfied {
+            return Ok(());
+        }
+
+        if self.failure_within_cooldown().is_some()
+            || (forced && self.forced_refresh_within_cooldown())
+        {
+            return self.cooldown_skip(&trigger);
+        }
+
+        if forced {
+            self.refresh_state.lock().last_forced_attempt = Some(Instant::now());
+        }
+
+        match self.fetch_and_cache_jwks().await {
+            Ok(()) => {
+                self.refresh_state.lock().last_failure = None;
+                Ok(())
+            }
+            Err(e) => {
+                tracing::warn!(
+                    jwks_url = %self.jwks_url,
+                    error = %e,
+                    "JWKS refresh failed; keeping cached keys",
+                );
+                self.refresh_state.lock().last_failure = Some((Instant::now(), e.to_string()));
+                Err(e)
+            }
+        }
+    }
+
+    async fn resolve_key(&self, kid: &str) -> Result<DecodingKey, JwtError> {
+        let mut refreshed = false;
+        if self.needs_refresh() {
+            match self.refresh_jwks(RefreshTrigger::Expired).await {
+                Ok(()) => {}
+                Err(e) => {
+                    if let Some(key) = self.get_key(kid)? {
+                        tracing::warn!(
+                            kid = %kid,
+                            error = %e,
+                            "JWKS refresh failed; validating with stale cached key",
+                        );
+                        return Ok(key);
+                    }
+                    return Err(e);
+                }
+            }
+            refreshed = true;
+        }
+
         if let Some(key) = self.get_key(kid)? {
             return Ok(key);
         }
-        self.fetch_and_cache_jwks().await?;
+
+        if !refreshed {
+            self.refresh_jwks(RefreshTrigger::UnknownKid(kid.to_string()))
+                .await?;
+        }
+
         self.get_key(kid)?
             .ok_or_else(|| JwtError::NoMatchingKey(kid.to_string()))
     }
@@ -106,10 +226,6 @@ impl JwtValidator {
             return Err(JwtError::MissingToken);
         }
 
-        if self.needs_refresh() {
-            self.fetch_and_cache_jwks().await?;
-        }
-
         let header = decode_header(token)
             .map_err(|e| JwtError::InvalidToken(format!("failed to decode header: {e}")))?;
 
@@ -117,7 +233,7 @@ impl JwtValidator {
             JwtError::InvalidToken("token header missing 'kid' claim".to_string())
         })?;
 
-        let key = self.get_key_with_refresh(&kid).await?;
+        let key = self.resolve_key(&kid).await?;
 
         let mut validation = Validation::new(Algorithm::RS256);
         validation.algorithms = vec![Algorithm::RS256];
