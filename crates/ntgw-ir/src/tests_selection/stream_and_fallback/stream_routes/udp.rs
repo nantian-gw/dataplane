@@ -12,6 +12,7 @@ fn selects_udp_backend_by_listener() {
             tls: None,
             backend_tls: None,
             metadata: BTreeMap::new(),
+            security_policy: None,
         }],
         stream_routes: vec![StreamRoute {
             name: "dns".to_string(),

@@ -22,6 +22,7 @@ fn build_upstream_peer_reloads_client_certificate_after_snapshot_rotation() {
         backend_tls: Some(BackendTlsConfig {
             client_certificate_ref: "default/client-cert".to_string(),
         }),
+        security_policy: None,
     };
     let first_snapshot = Snapshot {
         id: "v1".to_string(),

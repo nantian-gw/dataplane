@@ -18,6 +18,7 @@ fn inherited_runtime_state_keeps_weighted_selection_progress() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

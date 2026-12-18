@@ -21,6 +21,220 @@ use crate::filters::{
     apply_response_filters, build_cors_preflight_response, ensure_supported_filters,
 };
 use crate::mirror::{selected_backend_from_subrequest, spawn_request_mirrors};
+
+fn security_route_view_from_selected(selected: &SelectedBackend) -> SelectedHttpRoute {
+    SelectedHttpRoute {
+        route_name: selected.route_name.clone(),
+        route_namespace: selected.route_namespace.clone(),
+        rule_index: selected.rule_index,
+        route_annotations: selected.route_annotations.clone(),
+        listener_name: selected.listener_name.clone(),
+        listener_protocol: selected.listener_protocol.clone(),
+        filters: selected.filters.clone(),
+        matched_http_path: selected.matched_http_path.clone().unwrap_or_else(|| {
+            ntgw_ir::MatchedHttpPath {
+                path: String::new(),
+                path_type: String::new(),
+            }
+        }),
+        backend: Some(selected.backend.clone()),
+        backend_name: Some(selected.backend_name.clone()),
+        backend_error: None,
+        timeouts: selected.timeouts.clone(),
+        retry: selected.retry.clone(),
+        session_persistence: selected.session_persistence.clone(),
+        backend_tls: selected.backend_tls.clone(),
+        route_policy: selected.route_policy.clone(),
+        security_policy: selected.security_policy.clone(),
+    }
+}
+
+fn security_route_view_from_policy(
+    listener_name: String,
+    listener_protocol: String,
+    policy: ntgw_ir::SecurityPolicyConfig,
+) -> SelectedHttpRoute {
+    let filters = ntgw_ir::security_policy_filters(&policy);
+    SelectedHttpRoute {
+        route_name: String::new(),
+        route_namespace: String::new(),
+        rule_index: None,
+        route_annotations: std::collections::BTreeMap::new(),
+        listener_name,
+        listener_protocol,
+        filters,
+        matched_http_path: ntgw_ir::MatchedHttpPath {
+            path: String::new(),
+            path_type: String::new(),
+        },
+        backend: None,
+        backend_name: None,
+        backend_error: None,
+        timeouts: None,
+        retry: None,
+        session_persistence: None,
+        backend_tls: None,
+        route_policy: None,
+        security_policy: Some(policy),
+    }
+}
+
+async fn handle_security_policy(
+    proxy: &GatewayProxy,
+    session: &mut Session,
+    ctx: &mut RequestContext,
+    route: &SelectedHttpRoute,
+    filter_request: &ntgw_ir::RequestMeta,
+) -> pingora::Result<bool> {
+    if !proxy
+        .try_rate_limit_security_policy(session, ctx, route)
+        .await?
+    {
+        return Ok(true);
+    }
+    if ctx.rate_limit_applied {
+        proxy.rate_limit.observe_allow();
+    }
+    if ip_filter::handle_ip_filter(proxy, session, ctx, route).await? {
+        return Ok(true);
+    }
+    if cors::handle_cors_preflight(proxy, session, ctx, route, filter_request).await? {
+        return Ok(true);
+    }
+    if oidc::handle_oidc(proxy, session, ctx, route).await? {
+        return Ok(true);
+    }
+    if basic_auth::handle_basic_auth(proxy, session, ctx, route).await? {
+        return Ok(true);
+    }
+    if jwt::handle_jwt_auth(proxy, session, ctx, route).await? {
+        return Ok(true);
+    }
+    if handle_external_auth(proxy, session, ctx, route, filter_request).await? {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn handle_external_auth(
+    proxy: &GatewayProxy,
+    session: &mut Session,
+    ctx: &mut RequestContext,
+    route: &SelectedHttpRoute,
+    filter_request: &ntgw_ir::RequestMeta,
+) -> pingora::Result<bool> {
+    let Some(auth) = external_auth_filter(&route.filters) else {
+        return Ok(false);
+    };
+
+    let endpoint = {
+        let current = ctx.cached_snapshot(proxy);
+        current
+            .select_backend_ref(&auth.backend_ref)
+            .map(|(endpoint, _)| endpoint)
+    };
+    let Some(endpoint) = endpoint else {
+        cache_selected_http_route_context(ctx, &proxy.access_log, route);
+        ctx.status = 500;
+        assign_ctx_string(&mut ctx.response_flags, "EA");
+        record_request_span(ctx);
+        session.respond_error(500).await?;
+        return Ok(true);
+    };
+
+    // forwardBody: read downstream body for auth, buffered in Upstream's
+    // retry buffer (≤64KB) for upstream replay. Bodies larger than maxSize
+    // return 413 without contacting auth or backend.
+    let body = if let Some(max_size) = auth.forward_body_max_size.filter(|&s| s > 0) {
+        // Enable retry buffering before reading body so bytes are
+        // captured into Upstream's buffer for upstream forwarding.
+        // (Upstream normally enables this after request_filter.)
+        session.as_downstream_mut().enable_retry_buffering();
+        let mut full_body = Vec::new();
+        loop {
+            match session.as_downstream_mut().read_request_body().await {
+                Ok(Some(chunk)) => {
+                    full_body.extend_from_slice(&chunk);
+                    if full_body.len() > max_size as usize {
+                        cache_selected_http_route_context(ctx, &proxy.access_log, route);
+                        ctx.status = 413;
+                        assign_ctx_string(&mut ctx.response_flags, "EA");
+                        record_request_span(ctx);
+                        session.respond_error(413).await?;
+                        return Ok(true);
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    cache_selected_http_route_context(ctx, &proxy.access_log, route);
+                    ctx.status = 500;
+                    assign_ctx_string(&mut ctx.response_flags, "EA");
+                    record_request_span(ctx);
+                    return Err(e);
+                }
+            }
+        }
+        if full_body.is_empty() {
+            None
+        } else {
+            Some(Bytes::from(full_body))
+        }
+    } else {
+        None
+    };
+    match run_external_auth(session.req_header(), auth, &endpoint, body.as_ref()).await {
+        Ok(ExternalAuthDecision::Allow(headers)) => {
+            ctx.external_auth_response_headers = headers;
+        }
+        Ok(ExternalAuthDecision::Deny(response, body)) => {
+            let mut response = *response;
+            cache_selected_http_route_context(ctx, &proxy.access_log, route);
+            apply_response_filters(
+                &mut response,
+                &route.filters,
+                Some(&filter_request.method),
+                Some(&filter_request.headers),
+            )?;
+            ctx.status = response.status.as_u16();
+            assign_ctx_string(&mut ctx.response_flags, "EA");
+            record_request_span(ctx);
+            if body.is_empty() {
+                write_response_header_with_access_log_capture(
+                    session,
+                    response,
+                    true,
+                    ctx,
+                    &proxy.access_log,
+                    &route.route_annotations,
+                )
+                .await?;
+            } else {
+                write_response_header_with_access_log_capture(
+                    session,
+                    response,
+                    false,
+                    ctx,
+                    &proxy.access_log,
+                    &route.route_annotations,
+                )
+                .await?;
+                session.write_response_body(Some(body), true).await?;
+            }
+            return Ok(true);
+        }
+        Err(_) => {
+            cache_selected_http_route_context(ctx, &proxy.access_log, route);
+            ctx.status = 500;
+            assign_ctx_string(&mut ctx.response_flags, "EA");
+            record_request_span(ctx);
+            session.respond_error(500).await?;
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
 #[tracing::instrument(skip(proxy, session, ctx), fields(
     listener.name = %proxy.listener_name_hint.as_deref().unwrap_or("unknown"),
     http.method = %session.req_header().method,
@@ -292,10 +506,20 @@ pub(crate) async fn do_request_filter(
         {
             return Ok(true);
         }
-        if ctx.rate_limit_applied {
-            proxy.rate_limit.observe_allow();
-        }
         ensure_supported_filters(&selected.filters)?;
+        {
+            let security_route = security_route_view_from_selected(&selected);
+            let filter_request = request_for_response_filters(
+                session,
+                &request,
+                &mut full_request,
+                request_headers_complete,
+                &selected.filters,
+            );
+            if handle_security_policy(proxy, session, ctx, &security_route, filter_request).await? {
+                return Ok(true);
+            }
+        }
         if let Some(direct_response) = direct_response_filter(&selected.filters) {
             let response_request = request_for_response_filters(
                 session,
@@ -392,10 +616,22 @@ pub(crate) async fn do_request_filter(
                 cache_selected_backend_ref(ctx, &selected, proxy.access_log.enabled);
                 return Err(missing_frontend_client_certificate_error(ctx));
             }
-            if ctx.rate_limit_applied {
-                proxy.rate_limit.observe_allow();
-            }
             ensure_supported_filters(&selected.filters)?;
+            {
+                let security_route = security_route_view_from_selected(&selected);
+                let security_request = request_for_response_filters(
+                    session,
+                    &request,
+                    &mut full_request,
+                    request_headers_complete,
+                    &selected.filters,
+                );
+                if handle_security_policy(proxy, session, ctx, &security_route, security_request)
+                    .await?
+                {
+                    return Ok(true);
+                }
+            }
             let filter_request = request_for_response_filters(
                 session,
                 &request,
@@ -465,7 +701,25 @@ pub(crate) async fn do_request_filter(
             }
             return Ok(false);
         }
-        if ctx.rate_limit_applied {
+        if let Some((listener_name, listener_protocol, policy)) = ctx
+            .cached_snapshot(proxy)
+            .listener_security_policy_for_request(&request)
+        {
+            let security_route =
+                security_route_view_from_policy(listener_name, listener_protocol, policy);
+            let security_request = request_for_response_filters(
+                session,
+                &request,
+                &mut full_request,
+                request_headers_complete,
+                &security_route.filters,
+            );
+            if handle_security_policy(proxy, session, ctx, &security_route, security_request)
+                .await?
+            {
+                return Ok(true);
+            }
+        } else if ctx.rate_limit_applied {
             proxy.rate_limit.observe_allow();
         }
         assign_ctx_string(&mut ctx.response_flags, "NR");
@@ -523,9 +777,6 @@ pub(crate) async fn do_request_filter(
     {
         return Ok(true);
     }
-    if ctx.rate_limit_applied {
-        proxy.rate_limit.observe_allow();
-    }
 
     record_request_span(ctx);
     if let Err(err) = ensure_supported_filters(&route.filters) {
@@ -546,7 +797,7 @@ pub(crate) async fn do_request_filter(
         &proxy.access_log,
         &route.route_annotations,
     );
-    if cors::handle_cors_preflight(proxy, session, ctx, &route, filter_request).await? {
+    if handle_security_policy(proxy, session, ctx, &route, filter_request).await? {
         return Ok(true);
     }
     if let Some(direct_response) = direct_response_filter(&route.filters) {
@@ -568,126 +819,6 @@ pub(crate) async fn do_request_filter(
 
     if redirect::handle_redirect(proxy, session, ctx, &route, &request, filter_request).await? {
         return Ok(true);
-    }
-    if ip_filter::handle_ip_filter(proxy, session, ctx, &route).await? {
-        return Ok(true);
-    }
-    if oidc::handle_oidc(proxy, session, ctx, &route).await? {
-        return Ok(true);
-    }
-    if basic_auth::handle_basic_auth(proxy, session, ctx, &route).await? {
-        return Ok(true);
-    }
-
-    if jwt::handle_jwt_auth(proxy, session, ctx, &route).await? {
-        return Ok(true);
-    }
-
-    if let Some(auth) = external_auth_filter(&route.filters) {
-        let endpoint = {
-            let current = ctx.cached_snapshot(proxy);
-            current
-                .select_backend_ref(&auth.backend_ref)
-                .map(|(endpoint, _)| endpoint)
-        };
-        let Some(endpoint) = endpoint else {
-            cache_selected_http_route_context(ctx, &proxy.access_log, &route);
-            ctx.status = 500;
-            assign_ctx_string(&mut ctx.response_flags, "EA");
-            record_request_span(ctx);
-            session.respond_error(500).await?;
-            return Ok(true);
-        };
-
-        // forwardBody: read downstream body for auth, buffered in Upstream's
-        // retry buffer (≤64KB) for upstream replay. Bodies larger than maxSize
-        // return 413 without contacting auth or backend.
-        let body = if let Some(max_size) = auth.forward_body_max_size.filter(|&s| s > 0) {
-            // Enable retry buffering before reading body so bytes are
-            // captured into Upstream's buffer for upstream forwarding.
-            // (Upstream normally enables this after request_filter.)
-            session.as_downstream_mut().enable_retry_buffering();
-            let mut full_body = Vec::new();
-            loop {
-                match session.as_downstream_mut().read_request_body().await {
-                    Ok(Some(chunk)) => {
-                        full_body.extend_from_slice(&chunk);
-                        if full_body.len() > max_size as usize {
-                            cache_selected_http_route_context(ctx, &proxy.access_log, &route);
-                            ctx.status = 413;
-                            assign_ctx_string(&mut ctx.response_flags, "EA");
-                            record_request_span(ctx);
-                            session.respond_error(413).await?;
-                            return Ok(true);
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(e) => {
-                        cache_selected_http_route_context(ctx, &proxy.access_log, &route);
-                        ctx.status = 500;
-                        assign_ctx_string(&mut ctx.response_flags, "EA");
-                        record_request_span(ctx);
-                        return Err(e);
-                    }
-                }
-            }
-            if full_body.is_empty() {
-                None
-            } else {
-                Some(Bytes::from(full_body))
-            }
-        } else {
-            None
-        };
-        match run_external_auth(session.req_header(), auth, &endpoint, body.as_ref()).await {
-            Ok(ExternalAuthDecision::Allow(headers)) => {
-                ctx.external_auth_response_headers = headers;
-            }
-            Ok(ExternalAuthDecision::Deny(response, body)) => {
-                let mut response = *response;
-                cache_selected_http_route_context(ctx, &proxy.access_log, &route);
-                apply_response_filters(
-                    &mut response,
-                    &route.filters,
-                    Some(&filter_request.method),
-                    Some(&filter_request.headers),
-                )?;
-                ctx.status = response.status.as_u16();
-                assign_ctx_string(&mut ctx.response_flags, "EA");
-                record_request_span(ctx);
-                if body.is_empty() {
-                    write_response_header_with_access_log_capture(
-                        session,
-                        response,
-                        true,
-                        ctx,
-                        &proxy.access_log,
-                        &route.route_annotations,
-                    )
-                    .await?;
-                } else {
-                    write_response_header_with_access_log_capture(
-                        session,
-                        response,
-                        false,
-                        ctx,
-                        &proxy.access_log,
-                        &route.route_annotations,
-                    )
-                    .await?;
-                    session.write_response_body(Some(body), true).await?;
-                }
-                return Ok(true);
-            }
-            Err(_) => {
-                cache_selected_http_route_context(ctx, &proxy.access_log, &route);
-                ctx.status = 500;
-                assign_ctx_string(&mut ctx.response_flags, "EA");
-                record_request_span(ctx);
-                session.respond_error(500).await?;
-                return Ok(true);
-            }
-        }
     }
 
     if route.backend_error.is_some() || route.backend.is_none() || route.backend_name.is_none() {

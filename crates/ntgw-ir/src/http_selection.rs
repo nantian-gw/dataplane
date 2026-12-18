@@ -78,3 +78,61 @@ pub(crate) fn is_http_listener(protocol: &str) -> bool {
 pub(crate) fn is_grpc_listener(protocol: &str) -> bool {
     candidates::is_grpc_listener(protocol)
 }
+
+pub(super) fn listener_security_policy_for_request(
+    snapshot: &Snapshot,
+    request: &RequestMeta,
+) -> Option<(String, String, crate::SecurityPolicyConfig)> {
+    let kind = if is_grpc_request(request) {
+        ListenerKind::Grpc
+    } else {
+        ListenerKind::Http
+    };
+    let matched = matched_listeners(snapshot, request.host.as_deref(), request.port, kind);
+    matched.listeners.into_iter().find_map(|item| {
+        let policy =
+            selection::resolve_security_policy(None, item.listener.security_policy.as_ref(), None)?;
+        Some((
+            item.listener.name.clone(),
+            item.listener.protocol.clone(),
+            policy,
+        ))
+    })
+}
+
+pub(super) fn route_less_fallback_security_policy(
+    snapshot: &Snapshot,
+    request: &RequestMeta,
+    backend_policy: Option<&crate::SecurityPolicyConfig>,
+) -> Option<(String, String, crate::SecurityPolicyConfig)> {
+    let kind = if is_grpc_request(request) {
+        ListenerKind::Grpc
+    } else {
+        ListenerKind::Http
+    };
+    let matched = matched_listeners(snapshot, request.host.as_deref(), request.port, kind);
+    for item in matched.listeners {
+        if item.listener.security_policy.is_none() && backend_policy.is_none() {
+            continue;
+        }
+        if let Some(policy) = selection::resolve_security_policy(
+            None,
+            item.listener.security_policy.as_ref(),
+            backend_policy,
+        ) {
+            return Some((
+                item.listener.name.clone(),
+                item.listener.protocol.clone(),
+                policy,
+            ));
+        }
+    }
+    backend_policy.map(|policy| (String::new(), String::new(), policy.clone()))
+}
+
+pub(super) fn resolve_security_policy_for_listener(
+    listener: Option<&crate::SecurityPolicyConfig>,
+    backend: Option<&crate::SecurityPolicyConfig>,
+) -> Option<crate::SecurityPolicyConfig> {
+    selection::resolve_security_policy(None, listener, backend)
+}

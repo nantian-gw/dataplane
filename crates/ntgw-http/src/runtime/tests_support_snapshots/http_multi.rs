@@ -48,6 +48,7 @@ fn multi_backend_http_snapshot(
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: backends
             .iter()

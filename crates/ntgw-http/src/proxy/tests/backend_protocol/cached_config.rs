@@ -25,6 +25,7 @@ fn build_upstream_peer_with_cached_config_uses_policy_and_protocol_without_snaps
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
 
     let snapshot = Snapshot::default();
@@ -77,6 +78,7 @@ fn selected_backend_config_debug_exposes_precomputed_policy_fields_only() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
     let snapshot = Snapshot::default();
     let policy = BackendPolicy {
@@ -166,6 +168,7 @@ fn selected_backend_config_precomputes_peer_runtime_metadata() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
 
     let config = selected_backend_config(&snapshot, &selected).expect("selected backend config");
@@ -516,6 +519,7 @@ fn selected_backend_config_precomputes_traffic_topology() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
 
     let config = selected_backend_config(&snapshot, &selected).expect("selected backend config");
@@ -607,6 +611,7 @@ fn selected_backend_config_precomputes_tls_validation_and_client_cert_handles() 
         backend_tls: Some(BackendTlsConfig {
             client_certificate_ref: "default/client-cert".to_string(),
         }),
+        security_policy: None,
     };
 
     let config = selected_backend_config(&snapshot, &selected).expect("selected backend config");
@@ -780,5 +785,6 @@ fn selected_backend_for_cached_config_route(
         retry: None,
         session_persistence: None,
         backend_tls,
+        security_policy: None,
     }
 }

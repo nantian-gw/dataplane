@@ -52,6 +52,7 @@ fn weighted_grpc_h2c_snapshot(
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {
@@ -169,6 +170,7 @@ fn weighted_mesh_grpc_h2c_snapshot_with_addresses(
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

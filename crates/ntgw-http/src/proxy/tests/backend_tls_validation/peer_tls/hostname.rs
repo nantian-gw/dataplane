@@ -23,6 +23,7 @@ fn build_upstream_peer_uses_backend_tls_validation_hostname() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
 
     let peer = build_upstream_peer(

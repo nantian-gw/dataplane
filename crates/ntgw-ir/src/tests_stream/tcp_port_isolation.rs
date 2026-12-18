@@ -13,6 +13,7 @@ fn selects_tcp_backend_by_listener_port_isolation() {
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
             Listener {
                 name: "default/gw/tcp-9001".to_string(),
@@ -25,6 +26,7 @@ fn selects_tcp_backend_by_listener_port_isolation() {
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         stream_routes: vec![

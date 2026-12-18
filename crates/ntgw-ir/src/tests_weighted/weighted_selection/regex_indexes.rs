@@ -33,6 +33,7 @@ fn rebuild_runtime_indexes_precompiles_regex_matchers() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         grpc_routes: vec![GrpcRoute {
             name: "regex-grpc".to_string(),
@@ -59,6 +60,7 @@ fn rebuild_runtime_indexes_precompiles_regex_matchers() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         ..Snapshot::default()
     };

@@ -12,6 +12,7 @@ fn spreads_large_weighted_grpc_backends_across_short_request_batches() {
             tls: None,
             backend_tls: None,
             metadata: BTreeMap::new(),
+            security_policy: None,
         }],
         grpc_routes: vec![GrpcRoute {
             name: "weighted".to_string(),
@@ -30,6 +31,7 @@ fn spreads_large_weighted_grpc_backends_across_short_request_batches() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

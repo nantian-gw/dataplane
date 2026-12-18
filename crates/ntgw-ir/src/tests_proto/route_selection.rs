@@ -103,6 +103,7 @@ fn selects_http_route_without_backend_for_redirect_rule() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         ..Snapshot::default()
     };
@@ -176,6 +177,7 @@ fn select_http_route_preserves_rule_then_backend_filter_order() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             name: "echo:8080".to_string(),
@@ -208,4 +210,101 @@ fn select_http_route_preserves_rule_then_backend_filter_order() {
     assert_eq!(route.filters.len(), 2);
     assert_eq!(route.filters[0].filter_type, "RequestHeaderModifier");
     assert_eq!(route.filters[1].filter_type, "ResponseHeaderModifier");
+}
+
+#[test]
+fn decodes_security_policy_from_listener_route_and_backend_proto() {
+    let listener_policy = proto::SecurityPolicyConfig {
+        ip: Some(proto::SecurityIpConfig {
+            allow_cidrs: vec!["10.1.0.0/16".to_string()],
+            deny_cidrs: Vec::new(),
+        }),
+        ..Default::default()
+    };
+    let route_policy = proto::SecurityPolicyConfig {
+        cors: Some(proto::SecurityCorsConfig {
+            allow_origins: vec!["https://app.example".to_string()],
+            allow_methods: vec!["GET".to_string()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let backend_policy = proto::SecurityPolicyConfig {
+        authn: Some(proto::SecurityAuthNConfig {
+            basic_auth: Some(proto::BasicAuthConfig {
+                htpasswd_ref: "default/users".to_string(),
+                bcrypt: true,
+                realm: "Backend".to_string(),
+            }),
+            ..Default::default()
+        }),
+        rate_limit: vec![proto::RateLimitRule {
+            scope: proto::RateLimitScope::Route as i32,
+            requests_per_second: 10,
+            burst: 20,
+            key_type: "header".to_string(),
+            on_limit: proto::RateLimitAction::Queue as i32,
+            key_header_name: "x-client".to_string(),
+        }],
+        ..Default::default()
+    };
+
+    let snapshot = Snapshot::from(proto::ConfigSnapshot {
+        listeners: vec![proto::Listener {
+            name: "default/gw/http".to_string(),
+            security_policy: Some(listener_policy),
+            ..Default::default()
+        }],
+        http_routes: vec![proto::HttpRoute {
+            name: "route".to_string(),
+            namespace: "default".to_string(),
+            security_policy: Some(route_policy),
+            ..Default::default()
+        }],
+        backends: vec![proto::BackendCluster {
+            name: "orders:8080".to_string(),
+            namespace: "default".to_string(),
+            security_policy: Some(backend_policy),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+
+    let listener_ip = snapshot.listeners[0]
+        .security_policy
+        .as_ref()
+        .and_then(|policy| policy.ip.as_ref())
+        .expect("listener ip policy");
+    assert_eq!(listener_ip.allow_cidrs, vec!["10.1.0.0/16"]);
+
+    let route_cors = snapshot.http_routes[0]
+        .security_policy
+        .as_ref()
+        .and_then(|policy| policy.cors.as_ref())
+        .expect("route cors policy");
+    assert_eq!(route_cors.allow_origins, vec!["https://app.example"]);
+
+    let backend_basic_auth = snapshot.backends[0]
+        .security_policy
+        .as_ref()
+        .and_then(|policy| policy.authn.as_ref())
+        .and_then(|authn| authn.basic_auth.as_ref())
+        .expect("backend basic auth policy");
+    assert_eq!(backend_basic_auth.htpasswd_ref, "default/users");
+    assert_eq!(backend_basic_auth.realm, "Backend");
+    let backend_rate_limit = snapshot.backends[0]
+        .security_policy
+        .as_ref()
+        .map(|policy| policy.rate_limit.as_slice())
+        .expect("backend rate limit policy");
+    assert_eq!(backend_rate_limit.len(), 1);
+    assert_eq!(backend_rate_limit[0].scope, "route");
+    assert_eq!(backend_rate_limit[0].requests_per_second, 10);
+    assert_eq!(backend_rate_limit[0].burst, 20);
+    assert_eq!(backend_rate_limit[0].key_type, "header");
+    assert_eq!(backend_rate_limit[0].key_header_name, "x-client");
+    assert_eq!(
+        backend_rate_limit[0].on_limit, "reject",
+        "Queue is mapped to reject because the data plane does not implement queueing"
+    );
 }

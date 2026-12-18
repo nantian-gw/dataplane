@@ -658,3 +658,70 @@ fn http_fast_path_falls_back_when_best_match_needs_listener_backend_tls() {
         })
         .is_none());
 }
+
+fn fast_path_policy() -> crate::SecurityPolicyConfig {
+    crate::SecurityPolicyConfig {
+        ip: Some(crate::SecurityIpConfig {
+            allow_cidrs: Vec::new(),
+            deny_cidrs: vec!["10.0.0.0/8".to_string()],
+        }),
+        ..crate::SecurityPolicyConfig::default()
+    }
+}
+
+fn assert_fast_path_rejects_security_policy_at(scope: &str) {
+    let mut listener = fast_path_listener(&["orders"]);
+    let mut route = fast_path_route("orders", &[], 8080);
+    let mut backend = fast_path_backend("orders", 8080, "10.0.0.10");
+    match scope {
+        "listener" => listener.security_policy = Some(fast_path_policy()),
+        "route" => route.security_policy = Some(fast_path_policy()),
+        "backend" => backend.security_policy = Some(fast_path_policy()),
+        _ => unreachable!("unknown security policy scope"),
+    }
+    let mut snapshot = Snapshot {
+        listeners: vec![listener],
+        http_routes: vec![route],
+        backends: vec![backend],
+        ..Snapshot::default()
+    };
+    snapshot.rebuild_runtime_indexes();
+
+    assert!(
+        snapshot
+            .select_http_fast_path(crate::HttpFastPathRequest {
+                host: None,
+                port: 80,
+                path: "/",
+                method: "GET",
+                is_grpc: false,
+            })
+            .is_none(),
+        "fast path must reject {scope} security policy"
+    );
+    let generic = snapshot
+        .select_http_route(&RequestMeta::with_port(
+            None,
+            80,
+            "/",
+            "GET",
+            BTreeMap::new(),
+        ))
+        .expect("generic route selection");
+    assert!(generic.security_policy.is_some());
+}
+
+#[test]
+fn http_fast_path_rejects_listener_security_policy() {
+    assert_fast_path_rejects_security_policy_at("listener");
+}
+
+#[test]
+fn http_fast_path_rejects_route_security_policy() {
+    assert_fast_path_rejects_security_policy_at("route");
+}
+
+#[test]
+fn http_fast_path_rejects_backend_security_policy() {
+    assert_fast_path_rejects_security_policy_at("backend");
+}

@@ -168,7 +168,10 @@ struct FastCandidate {
 
 impl HttpFastPathPlan {
     pub fn build(snapshot: &Snapshot) -> Self {
-        let mut selection_safe = true;
+        let mut selection_safe = snapshot
+            .listeners
+            .iter()
+            .all(|listener| listener.security_policy.is_none());
         let listeners = snapshot
             .listeners
             .iter()
@@ -183,6 +186,9 @@ impl HttpFastPathPlan {
         let mut route_plan_indices = vec![None; snapshot.http_routes.len()];
 
         for (route_index, route) in snapshot.http_routes.iter().enumerate() {
+            if route.security_policy.is_some() {
+                selection_safe = false;
+            }
             let eligible_rules = route
                 .rules
                 .iter()
@@ -490,6 +496,14 @@ fn backend_ref_is_fast_path_eligible(backend_ref: &BackendRef, snapshot: &Snapsh
         "{}/{}:{}",
         backend_ref.namespace, backend_ref.name, backend_ref.port
     );
+    let has_security_policy = snapshot
+        .backend_index
+        .get(backend_name.as_str())
+        .and_then(|index| snapshot.backends.get(*index))
+        .is_some_and(|backend| backend.security_policy.is_some());
+    if has_security_policy {
+        return false;
+    }
     snapshot.backend_policy(&backend_name).is_none_or(|policy| {
         policy.session_persistence.is_none()
             && policy

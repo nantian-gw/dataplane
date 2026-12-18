@@ -48,6 +48,7 @@ fn http_route_miss_uses_mesh_default_backend_for_ineligible_cross_namespace_rout
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             ai_service: None,
@@ -147,6 +148,7 @@ fn http_route_miss_preserves_no_route_for_attached_mesh_rule_miss() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             ai_service: None,

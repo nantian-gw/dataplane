@@ -78,6 +78,7 @@ fn live_like_cross_namespace_mesh_route_matches_consumer_on_service_frontend() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

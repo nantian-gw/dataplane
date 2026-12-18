@@ -24,6 +24,7 @@ fn prefers_grpc_persistent_session_backend_over_weighted_selection() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

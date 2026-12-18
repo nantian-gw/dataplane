@@ -1,6 +1,12 @@
-use std::{thread::sleep, time::Duration};
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
-use super::{HttpRateLimitController, HttpRateLimitOptions};
+use super::{
+    HttpPolicyRateLimitRule, HttpRateLimitController, HttpRateLimitOptions,
+    POLICY_RATE_LIMIT_MAX_BUCKETS_PER_GROUP,
+};
 
 #[test]
 fn route_rate_limit_reports_route_scope_enabled_only_when_configured() {
@@ -130,4 +136,130 @@ fn listener_rejection_refunds_global_token_and_records_scope() {
         snapshot.rejected_listener_by_name.get("web").copied(),
         Some(1)
     );
+}
+
+#[test]
+fn policy_rate_limit_checks_all_buckets_before_consuming_any() {
+    let controller = HttpRateLimitController::new(HttpRateLimitOptions::default());
+    let now = Instant::now();
+    let first_rule = HttpPolicyRateLimitRule {
+        group: "route:alpha:orders:0",
+        key: "route:alpha:orders:0:2:2:header:client-a",
+        requests_per_second: 1,
+        burst: 2,
+    };
+    let second_rule = HttpPolicyRateLimitRule {
+        group: "route:alpha:orders:1",
+        key: "route:alpha:orders:1:1:1:header:client-a",
+        requests_per_second: 1,
+        burst: 1,
+    };
+    let both = [first_rule, second_rule];
+    assert!(controller.try_acquire_policy_at(&both, now));
+    assert!(!controller.try_acquire_policy_at(&both, now));
+
+    let first_only = [first_rule];
+    assert!(
+        controller.try_acquire_policy_at(&first_only, now),
+        "failed second rule must not consume a token from the first bucket"
+    );
+    assert!(!controller.try_acquire_policy_at(&first_only, now));
+}
+
+#[test]
+fn policy_rate_limit_refills_buckets_over_time() {
+    let controller = HttpRateLimitController::new(HttpRateLimitOptions::default());
+    let now = Instant::now();
+    let rules = [HttpPolicyRateLimitRule {
+        group: "route:alpha:orders:0",
+        key: "route:alpha:orders:0:1:1:client:127.0.0.1",
+        requests_per_second: 1,
+        burst: 1,
+    }];
+    assert!(controller.try_acquire_policy_at(&rules, now));
+    assert!(!controller.try_acquire_policy_at(&rules, now));
+    assert!(controller.try_acquire_policy_at(&rules, now + Duration::from_secs(1)));
+}
+
+#[test]
+fn policy_rate_limit_buckets_are_bounded_and_expire() {
+    let controller = HttpRateLimitController::new(HttpRateLimitOptions::default());
+    let now = Instant::now();
+    let group = "route:alpha:orders:0";
+    for index in 0..POLICY_RATE_LIMIT_MAX_BUCKETS_PER_GROUP {
+        let key = format!("{group}:1:1:header:client-{index}");
+        let rules = [HttpPolicyRateLimitRule {
+            group,
+            key: &key,
+            requests_per_second: 1,
+            burst: 1,
+        }];
+        assert!(controller.try_acquire_policy_at(&rules, now));
+    }
+    assert_eq!(
+        controller.policy.state.lock().bucket_count(),
+        POLICY_RATE_LIMIT_MAX_BUCKETS_PER_GROUP
+    );
+
+    let overflow_key = format!("{group}:1:1:header:overflow");
+    let overflow = [HttpPolicyRateLimitRule {
+        group,
+        key: &overflow_key,
+        requests_per_second: 1,
+        burst: 1,
+    }];
+    assert!(
+        !controller.try_acquire_policy_at(&overflow, now),
+        "a full group must reject new buckets instead of evicting active ones"
+    );
+    assert_eq!(
+        controller.policy.state.lock().bucket_count(),
+        POLICY_RATE_LIMIT_MAX_BUCKETS_PER_GROUP
+    );
+
+    let later = now + Duration::from_secs(301);
+    assert!(controller.try_acquire_policy_at(&overflow, later));
+    assert_eq!(controller.policy.state.lock().bucket_count(), 1);
+}
+
+#[test]
+fn policy_rate_limit_groups_are_isolated_from_attacker_bucket_churn() {
+    let controller = HttpRateLimitController::new(HttpRateLimitOptions::default());
+    let now = Instant::now();
+    let victim_group = "route:victim:orders:0";
+    let victim_key = format!("{victim_group}:1:1:header:victim-client");
+    let victim = [HttpPolicyRateLimitRule {
+        group: victim_group,
+        key: &victim_key,
+        requests_per_second: 1,
+        burst: 1,
+    }];
+    assert!(controller.try_acquire_policy_at(&victim, now));
+
+    let attacker_group = "route:attacker:orders:0";
+    for index in 0..POLICY_RATE_LIMIT_MAX_BUCKETS_PER_GROUP {
+        let key = format!("{attacker_group}:1:1:header:attacker-{index}");
+        let rules = [HttpPolicyRateLimitRule {
+            group: attacker_group,
+            key: &key,
+            requests_per_second: 1,
+            burst: 1,
+        }];
+        assert!(controller.try_acquire_policy_at(&rules, now));
+    }
+
+    assert!(
+        !controller.try_acquire_policy_at(&victim, now),
+        "filling one policy's group must not evict another policy's buckets"
+    );
+
+    let other_group = "route:other:orders:0";
+    let other_key = format!("{other_group}:1:1:header:other-client");
+    let other = [HttpPolicyRateLimitRule {
+        group: other_group,
+        key: &other_key,
+        requests_per_second: 1,
+        burst: 1,
+    }];
+    assert!(controller.try_acquire_policy_at(&other, now));
 }

@@ -13,6 +13,7 @@ fn ignores_routes_not_attached_to_matching_listener_hostname() {
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
             Listener {
                 name: "default/gw/wildcard".to_string(),
@@ -25,6 +26,7 @@ fn ignores_routes_not_attached_to_matching_listener_hostname() {
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         http_routes: vec![
@@ -36,6 +38,7 @@ fn ignores_routes_not_attached_to_matching_listener_hostname() {
                 rules: vec![path_rule("/s1", "default", "infra-backend-v1", 8080)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "wildcard-route".to_string(),
@@ -45,6 +48,7 @@ fn ignores_routes_not_attached_to_matching_listener_hostname() {
                 rules: vec![path_rule("/s2", "default", "infra-backend-v2", 8080)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "non-intersecting-route".to_string(),
@@ -54,6 +58,7 @@ fn ignores_routes_not_attached_to_matching_listener_hostname() {
                 rules: vec![path_rule("/s2", "default", "infra-backend-v3", 8080)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         backends: vec![

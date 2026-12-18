@@ -66,6 +66,7 @@ impl Snapshot {
                         attached_routes: item.attached_routes,
                         tls: item.tls.map(tls_from_proto),
                         backend_tls: item.backend_tls.map(backend_tls_from_proto),
+                        security_policy: item.security_policy.map(security_policy_from_proto),
                         metadata: item.metadata.into_iter().collect(),
                     }
                 })
@@ -85,6 +86,7 @@ impl Snapshot {
                     rules: item.rules.into_iter().map(http_rule_from_proto).collect(),
                     labels: item.labels.into_iter().collect(),
                     annotations: item.annotations.into_iter().collect(),
+                    security_policy: item.security_policy.map(security_policy_from_proto),
                 })
                 .collect(),
             grpc_routes: value
@@ -102,6 +104,7 @@ impl Snapshot {
                     rules: item.rules.into_iter().map(grpc_rule_from_proto).collect(),
                     labels: item.labels.into_iter().collect(),
                     annotations: item.annotations.into_iter().collect(),
+                    security_policy: item.security_policy.map(security_policy_from_proto),
                 })
                 .collect(),
             stream_routes: value
@@ -151,6 +154,7 @@ pub(super) fn security_policy_from_proto(
     let mut out = SecurityPolicyConfig::default();
     if let Some(authn) = proto.authn {
         let mut a = SecurityAuthNConfig::default();
+        // The current IR models a single JWT issuer; additional issuers are ignored.
         if let Some(jwt) = authn.jwt
             && let Some(issuer) = jwt.issuers.into_iter().next()
         {
@@ -242,10 +246,12 @@ pub(super) fn security_policy_from_proto(
                 requests_per_second: r.requests_per_second,
                 burst: r.burst,
                 key_type,
+                // Queueing is not implemented for security-policy rate limits in the
+                // data plane, so Queue is mapped explicitly to rejection.
                 on_limit: match r.on_limit() {
                     proto::RateLimitAction::Reject => "reject".to_string(),
-                    proto::RateLimitAction::Queue => "queue".to_string(),
-                    _ => String::new(),
+                    proto::RateLimitAction::Queue => "reject".to_string(),
+                    _ => "reject".to_string(),
                 },
                 key_header_name: r.key_header_name,
             }

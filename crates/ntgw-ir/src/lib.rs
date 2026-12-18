@@ -40,7 +40,8 @@ pub use filters::{
     ClaimToHeader, CorsFilter, DirectResponseFilter, ExtensionFilter, ExternalAuthFilter,
     ExternalGRPCAuthConfig, ExternalHTTPAuthConfig, Filter, Fraction, HeaderModifier,
     HeaderOperation, JwtAuthFilter, MatchedHttpPath, PathModifier, RequestMirrorFilter,
-    RequestRedirectFilter, UrlRewriteFilter,
+    RequestRedirectFilter, UrlRewriteFilter, merge_security_policy_filters,
+    security_policy_filters,
 };
 pub use http_fast_path::{CompiledSelectedHttpBackend, HttpFastPathPlan, HttpFastPathRequest};
 pub(crate) use matching::{

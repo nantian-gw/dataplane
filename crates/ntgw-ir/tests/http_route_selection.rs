@@ -71,6 +71,7 @@ fn listener_with_hostnames(name: &str, hostnames: &[&str], attached_routes: &[&s
         tls: None,
         backend_tls: None,
         metadata: BTreeMap::new(),
+        security_policy: None,
     }
 }
 

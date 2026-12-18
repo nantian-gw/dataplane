@@ -40,8 +40,9 @@ pub use overload::{
 };
 pub use process::{ProcessSnapshot, snapshot_process};
 pub use rate_limit::{
-    HttpRateLimitController, HttpRateLimitOptions, HttpRateLimitRejection, HttpRateLimitSnapshot,
-    NamedRateLimitScopeSnapshot, RateLimitScopeSnapshot, SharedHttpRateLimitController,
+    HttpPolicyRateLimitRule, HttpRateLimitController, HttpRateLimitOptions, HttpRateLimitRejection,
+    HttpRateLimitSnapshot, NamedRateLimitScopeSnapshot, RateLimitScopeSnapshot,
+    SharedHttpRateLimitController,
 };
 pub use reload::ReloadingFile;
 pub use retry_budget::{

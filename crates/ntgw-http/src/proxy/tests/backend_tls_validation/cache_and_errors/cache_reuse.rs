@@ -20,6 +20,7 @@ fn build_upstream_peer_reuses_backend_tls_validation_cache_for_equivalent_policy
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
     let first_snapshot = Snapshot {
         id: "v-cache".to_string(),
@@ -119,6 +120,7 @@ fn build_upstream_peer_reuses_backend_tls_validation_cache_across_interleaved_sn
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
     let first_snapshot = Snapshot {
         id: "v-cache-policy-1".to_string(),

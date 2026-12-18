@@ -15,6 +15,7 @@ fn prefers_exact_tls_sni_match_over_wildcard() {
             tls: None,
             backend_tls: None,
             metadata: BTreeMap::new(),
+            security_policy: None,
         }],
         stream_routes: vec![
             StreamRoute {

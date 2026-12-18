@@ -107,6 +107,7 @@ fn apply_probe_results_updates_snapshot_runtime_health() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             ai_service: None,
