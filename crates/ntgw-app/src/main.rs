@@ -4,6 +4,7 @@ mod active_health;
 mod admin;
 mod config_mapping;
 mod config_reload;
+mod healthcheck;
 mod supervisor;
 mod xds_runtime;
 
@@ -11,7 +12,7 @@ use parking_lot::RwLock;
 use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Result, anyhow};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
@@ -39,11 +40,23 @@ use xds_runtime::run_xds_loop;
 struct Cli {
     #[arg(long, default_value = "../configs/dataplane/config.yaml")]
     config: String,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug, Clone, Copy)]
+enum Command {
+    /// Probe the admin listener's /livez endpoint and exit non-zero when unhealthy
+    Healthcheck,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if matches!(cli.command, Some(Command::Healthcheck)) {
+        let admin_addr = healthcheck::resolve_admin_addr(&cli.config);
+        return healthcheck::run(&admin_addr).await;
+    }
     let config_source = ReloadingDataPlaneConfig::new(&cli.config, CONFIG_RELOAD_POLL_INTERVAL)?;
     let cfg = config_source.load()?;
     let sentry_options = to_sentry_options(&cfg);

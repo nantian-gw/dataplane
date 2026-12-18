@@ -77,6 +77,47 @@ jobs:
           fi
           docker run --rm "$TAG" --help
 
+      - name: Verify container healthcheck
+        run: |
+          TAG=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            docker pull "$TAG"
+          fi
+          CONFIG_DIR=$(mktemp -d)
+          chmod 755 "$CONFIG_DIR"
+          cat > "$CONFIG_DIR/config.yaml" <<'EOF'
+          node_id: "docker-healthcheck"
+          cluster: "default"
+          control_plane_addr: "http://127.0.0.1:18080"
+          admin_addr: "127.0.0.1:19080"
+          access_log:
+            enabled: false
+          runtime:
+            http_listen_addr: "0.0.0.0:18080"
+          EOF
+          chmod 644 "$CONFIG_DIR/config.yaml"
+          CONTAINER="ntgw-healthcheck-${{ matrix.arch }}"
+          docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+          docker run -d --name "$CONTAINER" \
+            -v "$CONFIG_DIR/config.yaml:/etc/ntgw/config.yaml:ro" \
+            "$TAG" --config /etc/ntgw/config.yaml
+          trap 'docker logs "$CONTAINER" || true; docker rm -f "$CONTAINER" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 60); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER")
+            state=$(docker inspect --format '{{.State.Status}}' "$CONTAINER")
+            if [[ "$status" == "healthy" ]]; then
+              echo "container health: $status"
+              exit 0
+            fi
+            if [[ "$state" == "exited" || "$state" == "dead" || "$status" == "unhealthy" ]]; then
+              echo "::error::container failed health check (state=$state status=$status)"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "::error::container did not become healthy within timeout (state=$state status=$status)"
+          exit 1
+
   manifest:
     name: Create multi-arch manifest
     runs-on: ubuntu-latest
