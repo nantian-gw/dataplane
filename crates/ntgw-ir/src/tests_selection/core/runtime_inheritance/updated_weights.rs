@@ -20,6 +20,7 @@ fn inherited_runtime_state_applies_updated_backend_weights() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {
@@ -90,6 +91,7 @@ fn inherited_runtime_state_applies_updated_backend_weights() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: current.backends.clone(),
         ..Snapshot::default()

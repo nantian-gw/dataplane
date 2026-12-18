@@ -15,6 +15,7 @@ fn tcproute_listener(
         tls: None,
         backend_tls: None,
         metadata: BTreeMap::new(),
+        security_policy: None,
     }
 }
 

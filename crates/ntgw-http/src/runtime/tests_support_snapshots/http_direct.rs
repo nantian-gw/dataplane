@@ -64,6 +64,7 @@ fn direct_response_snapshot(listener_port: u16, path: &str) -> ntgw_ir::SharedSn
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         ..Snapshot::default()
     }));

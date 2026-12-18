@@ -17,6 +17,7 @@ fn rotates_healthy_endpoints_within_cluster() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             name: "users:8080".to_string(),

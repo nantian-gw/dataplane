@@ -64,6 +64,7 @@ fn session_resolution_cache_reuses_resolved_cookie_session() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
     let mut response = ResponseHeader::build(200, None).expect("response");
     manager

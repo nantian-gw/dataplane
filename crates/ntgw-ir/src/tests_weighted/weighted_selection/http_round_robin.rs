@@ -20,6 +20,7 @@ fn selects_http_backend_refs_by_weighted_round_robin() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

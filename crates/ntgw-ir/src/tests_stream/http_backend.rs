@@ -22,6 +22,7 @@ fn select_http_backend_preserves_route_timeouts() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             name: "users:8080".to_string(),
@@ -81,6 +82,7 @@ fn skips_zero_weight_backend_refs() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

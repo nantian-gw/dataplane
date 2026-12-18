@@ -17,6 +17,7 @@ fn inherited_runtime_state_preserves_passive_endpoint_ejection() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             name: "echo:8080".to_string(),

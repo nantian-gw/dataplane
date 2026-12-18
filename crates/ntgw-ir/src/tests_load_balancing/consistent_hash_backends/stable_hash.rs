@@ -20,6 +20,7 @@ fn consistent_hash_by_header_uses_stable_non_crypto_backend_hash() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

@@ -23,6 +23,7 @@ fn build_upstream_peer_rejects_backend_tls_version_bounds() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
 
     let err = build_upstream_peer(

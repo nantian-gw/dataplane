@@ -16,6 +16,7 @@ fn runtime_store_test_snapshot() -> Snapshot {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             name: "echo:8080".to_string(),

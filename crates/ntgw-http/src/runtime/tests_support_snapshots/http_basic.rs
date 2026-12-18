@@ -43,6 +43,7 @@ fn simple_http_snapshot(
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             ai_service: None,
@@ -127,6 +128,7 @@ fn cors_http_snapshot(
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             ai_service: None,
@@ -201,6 +203,7 @@ fn dual_protocol_snapshot(
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "h2c-route".to_string(),
@@ -230,6 +233,7 @@ fn dual_protocol_snapshot(
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         backends: vec![

@@ -497,6 +497,7 @@ pub struct Listener {
     pub attached_routes: Vec<String>,
     pub tls: Option<TlsConfig>,
     pub backend_tls: Option<BackendTlsConfig>,
+    pub security_policy: Option<SecurityPolicyConfig>,
     pub metadata: BTreeMap<String, String>,
 }
 
@@ -551,6 +552,7 @@ pub struct HttpRoute {
     pub rules: Vec<HttpRule>,
     pub labels: BTreeMap<String, String>,
     pub annotations: BTreeMap<String, String>,
+    pub security_policy: Option<SecurityPolicyConfig>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -589,6 +591,7 @@ pub struct GrpcRoute {
     pub rules: Vec<GrpcRule>,
     pub labels: BTreeMap<String, String>,
     pub annotations: BTreeMap<String, String>,
+    pub security_policy: Option<SecurityPolicyConfig>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

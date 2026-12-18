@@ -335,6 +335,7 @@ fn sample_fast_selected_backend_config(address: &str, port: u16) -> SelectedBack
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
     let snapshot = ntgw_ir::Snapshot::default();
 

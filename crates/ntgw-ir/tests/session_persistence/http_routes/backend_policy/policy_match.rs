@@ -20,6 +20,7 @@ fn applies_backend_policy_session_persistence_for_http_routes() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

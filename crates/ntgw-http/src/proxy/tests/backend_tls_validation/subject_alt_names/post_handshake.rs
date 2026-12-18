@@ -23,6 +23,7 @@ fn build_upstream_peer_uses_post_handshake_subject_alt_name_validation() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
 
     let peer = build_upstream_peer(

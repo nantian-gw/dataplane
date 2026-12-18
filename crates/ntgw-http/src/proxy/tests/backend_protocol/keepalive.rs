@@ -20,6 +20,7 @@ fn build_upstream_peer_applies_configured_tcp_keepalive() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
     let keepalive = pingora::protocols::l4::ext::TcpKeepalive {
         idle: std::time::Duration::from_secs(30),
