@@ -12,6 +12,7 @@ fn selects_grpc_backend_refs_by_weighted_round_robin() {
             tls: None,
             backend_tls: None,
             metadata: BTreeMap::new(),
+            security_policy: None,
         }],
         grpc_routes: vec![GrpcRoute {
             name: "weighted".to_string(),
@@ -30,6 +31,7 @@ fn selects_grpc_backend_refs_by_weighted_round_robin() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

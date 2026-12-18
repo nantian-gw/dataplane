@@ -12,6 +12,7 @@ fn rejects_tls_sni_outside_listener_hostname_even_when_route_hostname_matches() 
             tls: None,
             backend_tls: None,
             metadata: BTreeMap::new(),
+            security_policy: None,
         }],
         stream_routes: vec![StreamRoute {
             name: "wildcard-route".to_string(),

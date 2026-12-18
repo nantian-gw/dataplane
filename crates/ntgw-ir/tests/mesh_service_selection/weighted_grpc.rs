@@ -51,6 +51,7 @@ fn mesh_grpc_service_frontend_weighted_backends_keep_expected_distribution() {
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             BackendCluster {

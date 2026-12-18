@@ -22,6 +22,7 @@ fn build_upstream_peer_reuses_client_certificate_cache_for_equivalent_snapshot_c
         backend_tls: Some(BackendTlsConfig {
             client_certificate_ref: "default/client-cert".to_string(),
         }),
+        security_policy: None,
     };
     let first_snapshot = Snapshot {
         id: "v-cache".to_string(),
@@ -88,6 +89,7 @@ fn build_upstream_peer_reuses_client_certificate_cache_across_interleaved_snapsh
         backend_tls: Some(BackendTlsConfig {
             client_certificate_ref: "default/client-cert".to_string(),
         }),
+        security_policy: None,
     };
     let first_snapshot = Snapshot {
         id: "v-cache-1".to_string(),

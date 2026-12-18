@@ -20,6 +20,7 @@ fn build_upstream_peer_reloads_backend_tls_validation_after_snapshot_rotation() 
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
     let first_snapshot = Snapshot {
         id: "v1".to_string(),

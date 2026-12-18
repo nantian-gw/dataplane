@@ -222,6 +222,7 @@ fn shared_tls_snapshot(
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         stream_routes: vec![StreamRoute {
             name: "tls-route".to_string(),

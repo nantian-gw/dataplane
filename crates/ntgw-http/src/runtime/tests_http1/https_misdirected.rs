@@ -187,6 +187,7 @@ fn https_misdirected_snapshot(
                 rules: vec![https_misdirected_rule(first_backend_port)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "second".to_string(),
@@ -202,6 +203,7 @@ fn https_misdirected_snapshot(
                 rules: vec![https_misdirected_rule(second_backend_port as u32)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         backends: vec![

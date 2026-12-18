@@ -33,6 +33,7 @@ fn build_upstream_peer_uses_client_certificate_for_tls_backends() {
         backend_tls: Some(BackendTlsConfig {
             client_certificate_ref: "default/client-cert".to_string(),
         }),
+        security_policy: None,
     };
 
     let peer = build_upstream_peer(&snapshot, &selected, Some("HTTPS"), None).expect("peer");

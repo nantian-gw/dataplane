@@ -14,6 +14,7 @@ fn selects_most_specific_header_match_on_attached_listener() {
             tls: None,
             backend_tls: None,
             metadata: BTreeMap::new(),
+            security_policy: None,
         }],
         http_routes: vec![HttpRoute {
             name: "header-matching".to_string(),
@@ -66,6 +67,7 @@ fn selects_most_specific_header_match_on_attached_listener() {
             ],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![
             backend_cluster("default", "infra-backend-v1", "10.0.0.1"),
@@ -104,6 +106,7 @@ fn prefers_lexicographically_earlier_route_when_http_scores_tie() {
                 rules: vec![path_rule("/", "default", "backend-z", 8080)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "a-route".to_string(),
@@ -113,6 +116,7 @@ fn prefers_lexicographically_earlier_route_when_http_scores_tie() {
                 rules: vec![path_rule("/", "default", "backend-a", 8080)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         backends: vec![

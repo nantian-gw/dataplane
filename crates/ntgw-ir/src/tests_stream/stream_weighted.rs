@@ -12,6 +12,7 @@ fn selects_stream_backend_refs_by_weighted_round_robin() {
             tls: None,
             backend_tls: None,
             metadata: BTreeMap::new(),
+            security_policy: None,
         }],
         stream_routes: vec![StreamRoute {
             name: "tcp-route".to_string(),

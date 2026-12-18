@@ -75,8 +75,11 @@ impl DataPlaneConfig {
 impl AdminAuthConfig {
     pub fn resolve_bearer_token(&self) -> Result<Option<String>> {
         if let Some(path) = trimmed_non_empty(&self.bearer_token_file) {
-            let raw = fs::read_to_string(path)?;
-            return Ok(trimmed_non_empty(&raw));
+            let raw = fs::read_to_string(&path)
+                .with_context(|| format!("reading admin bearer token file {path}"))?;
+            return trimmed_non_empty(&raw).map(Some).ok_or_else(|| {
+                anyhow::anyhow!("admin bearer token file {path} is empty or whitespace only")
+            });
         }
 
         Ok(trimmed_non_empty(&self.bearer_token))

@@ -395,6 +395,7 @@ fn unhealthy_backend_http_snapshot(
             }],
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            security_policy: None,
         }],
         backends: vec![BackendCluster {
             ai_service: None,

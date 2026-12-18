@@ -20,6 +20,7 @@ fn build_upstream_peer_rejects_missing_backend_tls_ca_bundle() {
         retry: None,
         session_persistence: None,
         backend_tls: None,
+        security_policy: None,
     };
 
     let err = build_upstream_peer(

@@ -166,6 +166,40 @@ fn resolves_admin_token_from_file() {
 }
 
 #[test]
+fn rejects_empty_admin_token_file() {
+    let dir = tempfile_dir();
+    let token_path = dir.join("empty-token");
+    fs::write(&token_path, "  \n").expect("token file should be written");
+
+    let err = AdminAuthConfig {
+        bearer_token_file: token_path.display().to_string(),
+        ..AdminAuthConfig::default()
+    }
+    .resolve_bearer_token()
+    .expect_err("empty token file should fail");
+
+    assert!(err.to_string().contains("empty"), "unexpected error: {err}");
+}
+
+#[test]
+fn rejects_missing_admin_token_file() {
+    let dir = tempfile_dir();
+    let token_path = dir.join("missing-token");
+
+    let err = AdminAuthConfig {
+        bearer_token_file: token_path.display().to_string(),
+        ..AdminAuthConfig::default()
+    }
+    .resolve_bearer_token()
+    .expect_err("missing token file should fail");
+
+    assert!(
+        err.to_string().contains("reading admin bearer token file"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
 fn xds_tls_is_enabled_when_material_is_configured() {
     let tls = XdsTlsConfig {
         cert_path: "/certs/tls.crt".to_string(),

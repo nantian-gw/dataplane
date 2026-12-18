@@ -19,6 +19,7 @@ fn hostname_intersection_conformance_case_does_not_leak_to_unspecified_listener(
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
             Listener {
                 name: "gateway-conformance-infra/httproute-hostname-intersection/listener-2"
@@ -35,6 +36,7 @@ fn hostname_intersection_conformance_case_does_not_leak_to_unspecified_listener(
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
             Listener {
                 name: "gateway-conformance-infra/httproute-hostname-intersection/listener-3"
@@ -51,6 +53,7 @@ fn hostname_intersection_conformance_case_does_not_leak_to_unspecified_listener(
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
             Listener {
                 name: "gateway-conformance-infra/httproute-hostname-intersection-all/listener-1"
@@ -66,6 +69,7 @@ fn hostname_intersection_conformance_case_does_not_leak_to_unspecified_listener(
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         http_routes: vec![
@@ -82,6 +86,7 @@ fn hostname_intersection_conformance_case_does_not_leak_to_unspecified_listener(
                 )],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "httproute-hostname-intersection-all".to_string(),
@@ -108,6 +113,7 @@ fn hostname_intersection_conformance_case_does_not_leak_to_unspecified_listener(
                 }],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         backends: vec![

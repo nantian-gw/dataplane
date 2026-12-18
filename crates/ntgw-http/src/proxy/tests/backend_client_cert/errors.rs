@@ -22,6 +22,7 @@ fn build_upstream_peer_rejects_missing_client_certificate_secret() {
         backend_tls: Some(BackendTlsConfig {
             client_certificate_ref: "default/missing".to_string(),
         }),
+        security_policy: None,
     };
 
     let err = build_upstream_peer(&Snapshot::default(), &selected, Some("GRPCS"), None)

@@ -177,6 +177,7 @@ impl StreamFastPathPlan {
                 retry: None,
                 session_persistence: None,
                 backend_tls: None,
+                security_policy: None,
             })
         })
     }

@@ -6,4 +6,5 @@ include!("tests_http1/https_misdirected.rs");
 include!("tests_http1/retries_and_limits.rs");
 include!("tests_http1/external_auth.rs");
 include!("tests_http1/request_mirror.rs");
+include!("tests_http1/security_policy.rs");
 include!("tests_http1/streaming.rs");

@@ -13,6 +13,7 @@ fn selects_listener_attachments_by_request_port() {
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
             Listener {
                 name: "default/gw/http-8080".to_string(),
@@ -25,6 +26,7 @@ fn selects_listener_attachments_by_request_port() {
                 tls: None,
                 backend_tls: None,
                 metadata: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         http_routes: vec![
@@ -36,6 +38,7 @@ fn selects_listener_attachments_by_request_port() {
                 rules: vec![path_rule("/", "default", "infra-backend-v1", 8080)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
             HttpRoute {
                 name: "backend-v2".to_string(),
@@ -45,6 +48,7 @@ fn selects_listener_attachments_by_request_port() {
                 rules: vec![path_rule("/", "default", "infra-backend-v2", 8080)],
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
+                security_policy: None,
             },
         ],
         backends: vec![
