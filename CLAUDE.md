@@ -34,5 +34,4 @@ scripts/audit-runtime-unwraps.sh --enforce  # fails if governed prod source has 
 ## Corrections to AGENTS.md (verify against `Cargo.toml` before relying on either)
 
 - **Release profile** is now `lto = "fat"` with `strip = "symbols"` (AGENTS.md still says `lto = "thin"`; the switch landed in commit `cfc7a0f`).
-- **Pingora** is pinned to `0.8.1` in the workspace (AGENTS.md text says `0.8.0`).
 - **`ntgw-echo`** exists as an in-progress crate under `crates/` but is not yet a workspace member in `Cargo.toml` — it will not build with `--workspace` until added.

@@ -166,7 +166,14 @@ impl CacheManager {
     ) -> CacheKey {
         let route = format!("{route_namespace}/{route_name}");
         let url = format!("https://{host}{path}");
-        CacheKey::new(route.as_bytes(), url.as_bytes(), "")
+        // pingora-cache 0.9 dropped the separate namespace component; frame both
+        // logical components with length prefixes to keep the key unambiguous.
+        let mut primary = Vec::with_capacity(route.len() + url.len() + 16);
+        primary.extend_from_slice(&(route.len() as u64).to_be_bytes());
+        primary.extend_from_slice(route.as_bytes());
+        primary.extend_from_slice(&(url.len() as u64).to_be_bytes());
+        primary.extend_from_slice(url.as_bytes());
+        CacheKey::new(primary, "")
     }
 
     pub fn is_request_cacheable(req_header: &pingora::http::RequestHeader) -> bool {
