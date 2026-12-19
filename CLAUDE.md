@@ -17,7 +17,7 @@ cargo fmt --all -- --check                           # format check
 cargo run --release -p ntgw-app -- --config configs/dataplane/config.yaml   # run
 ```
 
-Runnable configs live in `configs/dataplane/` (`config.yaml`, `config.production.yaml`) — note `AGENTS.md`/README reference a `configs/ntgw.yaml` path that does not exist.
+Runnable configs live in `configs/dataplane/` (`config.yaml`, `config.production.yaml`).
 
 ## Runtime-unwrap governance
 
@@ -30,8 +30,3 @@ scripts/audit-runtime-unwraps.sh --enforce  # fails if governed prod source has 
 
 - Scope is production Rust under `crates/*/src/`. **Test code is exempt**: `tests/**`, inline `#[cfg(test)]` items, and files pulled in only via `#[cfg(test)] mod ...;`.
 - Progress is tracked per-crate in `docs/runtime-unwrap-*.md`. When touching `ntgw-ai`, `ntgw-stream`, or the "rest crates," prefer `?`/error propagation over `unwrap()`/`expect()` in non-test code.
-
-## Corrections to AGENTS.md (verify against `Cargo.toml` before relying on either)
-
-- **Release profile** is now `lto = "fat"` with `strip = "symbols"` (AGENTS.md still says `lto = "thin"`; the switch landed in commit `cfc7a0f`).
-- **`ntgw-echo`** exists as an in-progress crate under `crates/` but is not yet a workspace member in `Cargo.toml` — it will not build with `--workspace` until added.

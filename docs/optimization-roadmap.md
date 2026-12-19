@@ -681,7 +681,7 @@ if !ctx.method.eq_ignore_ascii_case("GET") && !ctx.method.eq_ignore_ascii_case("
 
 - 多个 crate 使用 `#![forbid(unsafe_code)]`，不要破坏这个边界。
 - `ntgw-proto` 使用 vendored protoc，不依赖系统 `protoc`。
-- release profile 使用 `thin LTO`、`codegen-units = 1`、`panic = abort`，适合生产二进制。
+- release profile 使用 `fat LTO`、`codegen-units = 1`、`panic = abort`、`opt-level = 3`、`strip = symbols`，适合生产二进制。
 - TLS asset materialization 使用原子写入、`0600` 文件、`0700` 目录，设计较稳。
 - backend TLS validation 支持 hostname/custom SAN 校验，方向正确。
 - HTTP fast path 已存在，后续优化应在此基础上扩展，而不是另起一套路由逻辑。
