@@ -208,4 +208,4 @@ impl JwtValidator {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
