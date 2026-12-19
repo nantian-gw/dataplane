@@ -275,10 +275,15 @@ fn allowed_response_headers(
         .iter()
         .map(|name| name.to_ascii_lowercase())
         .collect();
+    let nominated = connection_nominated_headers(headers);
     let mut out = BTreeMap::new();
     for (name, value) in headers {
         let normalized = name.to_ascii_lowercase();
-        if !allowed.contains(&normalized) || is_forbidden_backend_request_header(&normalized) {
+        if !allowed.contains(&normalized) {
+            continue;
+        }
+        if is_forbidden_backend_request_header(&normalized) || nominated.contains(&normalized) {
+            record_dropped_external_auth_header(&normalized);
             continue;
         }
         out.entry(name.clone())
@@ -288,10 +293,87 @@ fn allowed_response_headers(
     out
 }
 
+/// Control and hop-by-hop headers that must never be copied from an ExternalAuth
+/// response into the upstream request (Gateway API v1.7.1, RFC 9110/9112).
+const FORBIDDEN_BACKEND_REQUEST_HEADERS: &[&str] = &[
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "transfer-encoding",
+    "te",
+    "trailer",
+    "upgrade",
+    "http2-settings",
+    "content-length",
+    "expect",
+    "host",
+    "authority",
+    "proxy-authenticate",
+    "proxy-authorization",
+];
+
 fn is_forbidden_backend_request_header(name: &str) -> bool {
-    name.eq_ignore_ascii_case("host")
-        || name.eq_ignore_ascii_case("authority")
-        || name.eq_ignore_ascii_case(":authority")
+    // Reject all `:authority`-style pseudo-headers.
+    if name.starts_with(':') {
+        return true;
+    }
+    FORBIDDEN_BACKEND_REQUEST_HEADERS
+        .iter()
+        .any(|header| name.eq_ignore_ascii_case(header))
+}
+
+/// Header names nominated by any `Connection` header on the auth response.
+/// Those headers are hop-by-hop and must be dropped even when allowlisted.
+fn connection_nominated_headers(headers: &[(String, String)]) -> BTreeSet<String> {
+    let mut nominated = BTreeSet::new();
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case("connection") {
+            continue;
+        }
+        for token in value.split(',') {
+            let token = token.trim().to_ascii_lowercase();
+            if !token.is_empty() {
+                nominated.insert(token);
+            }
+        }
+    }
+    nominated
+}
+
+fn record_dropped_external_auth_header(name: &str) {
+    warn!(
+        header = name,
+        "dropping forbidden ExternalAuth response header before forwarding upstream"
+    );
+    if let Some(counter) = dropped_external_auth_headers_counter() {
+        counter.with_label_values(&[name]).inc();
+    }
+}
+
+fn dropped_external_auth_headers_counter() -> Option<&'static prometheus::IntCounterVec> {
+    static COUNTER: std::sync::OnceLock<Option<prometheus::IntCounterVec>> =
+        std::sync::OnceLock::new();
+    COUNTER
+        .get_or_init(|| match prometheus::IntCounterVec::new(
+            prometheus::Opts::new(
+                "nantian_gw_external_auth_response_headers_dropped_total",
+                "ExternalAuth response headers dropped before forwarding to the upstream request",
+            ),
+            &["header"],
+        ) {
+            Ok(counter) => {
+                let _ = prometheus::default_registry().register(Box::new(counter.clone()));
+                Some(counter)
+            }
+            Err(error) => {
+                warn!(
+                    %error,
+                    "failed to create ExternalAuth response header drop counter"
+                );
+                None
+            }
+        })
+        .as_ref()
 }
 
 struct AuthResponse {
@@ -374,4 +456,78 @@ fn grpc_external_auth_status_error(error: tonic::Status) -> Box<pingora::Error> 
 
 fn grpc_external_auth_protocol_error(message: impl Into<String>) -> Box<pingora::Error> {
     pingora::Error::explain(pingora::ErrorType::HTTPStatus(500), message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forbidden_backend_request_headers_match_control_hop_by_hop_and_pseudo_headers() {
+        for name in [
+            "Host",
+            "AUTHORITY",
+            ":authority",
+            ":path",
+            ":method",
+            ":scheme",
+            ":status",
+            "Content-Length",
+            "Transfer-Encoding",
+            "TE",
+            "Connection",
+            "Keep-Alive",
+            "Upgrade",
+            "Proxy-Connection",
+            "Trailer",
+            "HTTP2-Settings",
+            "Expect",
+            "Proxy-Authenticate",
+            "Proxy-Authorization",
+        ] {
+            assert!(
+                is_forbidden_backend_request_header(name),
+                "{name} must be forbidden"
+            );
+        }
+        for name in ["x-user", "x-scope", "authorization", "x-forwarded-for"] {
+            assert!(
+                !is_forbidden_backend_request_header(name),
+                "{name} must not be forbidden"
+            );
+        }
+    }
+
+    #[test]
+    fn allowed_response_headers_drops_forbidden_and_connection_nominated_headers() {
+        let headers = vec![
+            ("Transfer-Encoding".to_string(), "chunked".to_string()),
+            ("Content-Length".to_string(), "0".to_string()),
+            ("Connection".to_string(), "x-secret".to_string()),
+            ("X-Secret".to_string(), "topsecret".to_string()),
+            ("X-User".to_string(), "alice".to_string()),
+        ];
+        let allowed: Vec<String> = [
+            "transfer-encoding",
+            "content-length",
+            "connection",
+            "x-secret",
+            "x-user",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let out = allowed_response_headers(&headers, &allowed);
+        assert_eq!(
+            out.keys().cloned().collect::<Vec<_>>(),
+            vec!["X-User".to_string()]
+        );
+        assert_eq!(out["X-User"], vec!["alice".to_string()]);
+    }
+
+    #[test]
+    fn allowed_response_headers_empty_allowlist_copies_nothing() {
+        let headers = vec![("X-User".to_string(), "alice".to_string())];
+        assert!(allowed_response_headers(&headers, &[]).is_empty());
+    }
 }
