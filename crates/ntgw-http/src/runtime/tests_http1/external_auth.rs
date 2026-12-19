@@ -988,6 +988,286 @@ async fn external_auth_http_copies_allowed_auth_response_headers_to_backend_requ
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_auth_http_drops_hop_by_hop_and_control_headers_even_when_allowlisted() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener.local_addr().expect("backend addr").port();
+    let auth_listener = TcpListener::bind("127.0.0.1:0").await.expect("auth bind");
+    let auth_port = auth_listener.local_addr().expect("auth addr").port();
+    let gateway_port = free_tcp_port();
+    let snapshot = external_auth_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        auth_port as u32,
+        vec!["authorization"],
+        vec![
+            "x-user",
+            "content-length",
+            "connection",
+            "transfer-encoding",
+            "te",
+            "upgrade",
+            "keep-alive",
+            "proxy-connection",
+            "trailer",
+            "http2-settings",
+            "expect",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "host",
+            "authority",
+        ],
+    );
+    let runtime = RuntimeOptions {
+        enable_ipv6: false,
+        ..RuntimeOptions::default()
+    };
+    let plan = build_listener_plan(&snapshot.load(), &runtime, None).expect("plan");
+    let server = start_server(
+        plan,
+        snapshot,
+        runtime,
+        AccessLogOptions {
+            enabled: false,
+            ..AccessLogOptions::default()
+        },
+        SessionPersistenceOptions::build(None, None).expect("session options"),
+        SharedTrafficStats::shared(),
+    )
+    .expect("start server");
+
+    let auth = tokio::spawn(async move {
+        let (mut stream, _) = timeout(Duration::from_secs(2), auth_listener.accept())
+            .await
+            .context("auth accept timeout")??;
+        read_http_headers(&mut stream).await?;
+        stream
+            .write_all(
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nX-User: alice\r\nKeep-Alive: timeout=5\r\nTE: trailers\r\nUpgrade: websocket\r\nTrailer: x-checksum\r\nHTTP2-Settings: AAMAAABkAAqC\r\nExpect: 100-continue\r\nProxy-Authenticate: Basic realm=\"auth\"\r\nProxy-Authorization: Basic dGVzdA==\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
+    let backend = tokio::spawn(async move {
+        let (mut stream, _) = timeout(Duration::from_secs(2), backend_listener.accept())
+            .await
+            .context("backend accept timeout")??;
+        let request = read_http_headers(&mut stream).await?;
+        let lower_request = request.to_ascii_lowercase();
+        assert!(lower_request.contains("x-user: alice\r\n"));
+        assert!(!lower_request.contains("timeout=5\r\n"));
+        assert!(!lower_request.contains("te: trailers\r\n"));
+        assert!(!lower_request.contains("upgrade: websocket\r\n"));
+        assert!(!lower_request.contains("trailer: x-checksum\r\n"));
+        assert!(!lower_request.contains("http2-settings:"));
+        assert!(!lower_request.contains("expect: 100-continue\r\n"));
+        assert!(!lower_request.contains("proxy-authenticate: basic realm"));
+        assert!(!lower_request.contains("proxy-authorization: basic dgvzda==\r\n"));
+        assert!(!lower_request.contains("transfer-encoding: chunked\r\n"));
+        assert!(!lower_request.contains("connection: keep-alive\r\n"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
+
+    wait_for_listener(gateway_port).await;
+    let result = async {
+        let mut client = TcpStream::connect(("127.0.0.1", gateway_port)).await?;
+        client
+            .write_all(
+                b"GET /protected HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer ok\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        let response = read_http_response(&mut client).await?;
+        assert!(response.starts_with("HTTP/1.1 200"));
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    stop_server(server);
+    result.expect("client flow");
+    auth.await.expect("auth task").expect("auth result");
+    backend
+        .await
+        .expect("backend task")
+        .expect("backend result");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_auth_http_drops_connection_nominated_headers_even_when_allowlisted() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener.local_addr().expect("backend addr").port();
+    let auth_listener = TcpListener::bind("127.0.0.1:0").await.expect("auth bind");
+    let auth_port = auth_listener.local_addr().expect("auth addr").port();
+    let gateway_port = free_tcp_port();
+    let snapshot = external_auth_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        auth_port as u32,
+        vec!["authorization"],
+        vec!["x-user", "x-scope", "x-secret", "x-other", "connection"],
+    );
+    let runtime = RuntimeOptions {
+        enable_ipv6: false,
+        ..RuntimeOptions::default()
+    };
+    let plan = build_listener_plan(&snapshot.load(), &runtime, None).expect("plan");
+    let server = start_server(
+        plan,
+        snapshot,
+        runtime,
+        AccessLogOptions {
+            enabled: false,
+            ..AccessLogOptions::default()
+        },
+        SessionPersistenceOptions::build(None, None).expect("session options"),
+        SharedTrafficStats::shared(),
+    )
+    .expect("start server");
+
+    let auth = tokio::spawn(async move {
+        let (mut stream, _) = timeout(Duration::from_secs(2), auth_listener.accept())
+            .await
+            .context("auth accept timeout")??;
+        read_http_headers(&mut stream).await?;
+        stream
+            .write_all(
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: x-secret, X-Other\r\nX-Secret: topsecret\r\nX-Other: other\r\nX-User: alice\r\nX-Scope: admin\r\n\r\n",
+            )
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
+    let backend = tokio::spawn(async move {
+        let (mut stream, _) = timeout(Duration::from_secs(2), backend_listener.accept())
+            .await
+            .context("backend accept timeout")??;
+        let request = read_http_headers(&mut stream).await?;
+        let lower_request = request.to_ascii_lowercase();
+        assert!(lower_request.contains("x-user: alice\r\n"));
+        assert!(lower_request.contains("x-scope: admin\r\n"));
+        assert!(!lower_request.contains("x-secret"));
+        assert!(!lower_request.contains("x-other:"));
+        assert!(!lower_request.contains("connection: x-secret"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
+
+    wait_for_listener(gateway_port).await;
+    let result = async {
+        let mut client = TcpStream::connect(("127.0.0.1", gateway_port)).await?;
+        client
+            .write_all(
+                b"GET /protected HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer ok\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        let response = read_http_response(&mut client).await?;
+        assert!(response.starts_with("HTTP/1.1 200"));
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    stop_server(server);
+    result.expect("client flow");
+    auth.await.expect("auth task").expect("auth result");
+    backend
+        .await
+        .expect("backend task")
+        .expect("backend result");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_auth_http_empty_allowlist_copies_no_response_headers() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener.local_addr().expect("backend addr").port();
+    let auth_listener = TcpListener::bind("127.0.0.1:0").await.expect("auth bind");
+    let auth_port = auth_listener.local_addr().expect("auth addr").port();
+    let gateway_port = free_tcp_port();
+    let snapshot = external_auth_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        auth_port as u32,
+        vec!["authorization"],
+        Vec::new(),
+    );
+    let runtime = RuntimeOptions {
+        enable_ipv6: false,
+        ..RuntimeOptions::default()
+    };
+    let plan = build_listener_plan(&snapshot.load(), &runtime, None).expect("plan");
+    let server = start_server(
+        plan,
+        snapshot,
+        runtime,
+        AccessLogOptions {
+            enabled: false,
+            ..AccessLogOptions::default()
+        },
+        SessionPersistenceOptions::build(None, None).expect("session options"),
+        SharedTrafficStats::shared(),
+    )
+    .expect("start server");
+
+    let auth = tokio::spawn(async move {
+        let (mut stream, _) = timeout(Duration::from_secs(2), auth_listener.accept())
+            .await
+            .context("auth accept timeout")??;
+        read_http_headers(&mut stream).await?;
+        stream
+            .write_all(
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nX-User: alice\r\nX-Scope: admin\r\n\r\n",
+            )
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
+    let backend = tokio::spawn(async move {
+        let (mut stream, _) = timeout(Duration::from_secs(2), backend_listener.accept())
+            .await
+            .context("backend accept timeout")??;
+        let request = read_http_headers(&mut stream).await?;
+        let lower_request = request.to_ascii_lowercase();
+        assert!(!lower_request.contains("x-user:"));
+        assert!(!lower_request.contains("x-scope:"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
+
+    wait_for_listener(gateway_port).await;
+    let result = async {
+        let mut client = TcpStream::connect(("127.0.0.1", gateway_port)).await?;
+        client
+            .write_all(
+                b"GET /protected HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer ok\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        let response = read_http_response(&mut client).await?;
+        assert!(response.starts_with("HTTP/1.1 200"));
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    stop_server(server);
+    result.expect("client flow");
+    auth.await.expect("auth task").expect("auth result");
+    backend
+        .await
+        .expect("backend task")
+        .expect("backend result");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_auth_http_2xx_allows_request_to_backend() {
     install_rustls_provider();
     let backend_listener = TcpListener::bind("127.0.0.1:0")
