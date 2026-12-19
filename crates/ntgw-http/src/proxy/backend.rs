@@ -26,7 +26,7 @@ pub(crate) use self::tls_validation::{
 };
 pub(crate) use self::tls_validation::{
     backend_tls_sni_name, backend_tls_sni_name_for_backend, resolve_backend_tls_validation,
-    validate_backend_tls_subject_alt_name_result,
+    validate_backend_tls_handshake_hook_result, validate_backend_tls_subject_alt_name_result,
 };
 use super::context::{SelectedBackendConfig, UpstreamPeerAddress};
 #[cfg(test)]
