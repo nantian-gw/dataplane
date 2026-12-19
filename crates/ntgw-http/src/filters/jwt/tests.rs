@@ -10,7 +10,7 @@ use rsa::traits::PublicKeyParts;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 
-struct TestKeypair {
+pub(crate) struct TestKeypair {
     private_key_pem: String,
     jwk_n: String,
     jwk_e: String,
@@ -18,7 +18,7 @@ struct TestKeypair {
 }
 
 impl TestKeypair {
-    fn generate() -> Self {
+    pub(crate) fn generate() -> Self {
         let mut rng = OsRng;
         let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("failed to generate RSA key");
         let public_key = private_key.to_public_key();
@@ -38,7 +38,7 @@ impl TestKeypair {
         }
     }
 
-    fn sign_token(&self, claims: &serde_json::Value) -> String {
+    pub(crate) fn sign_token(&self, claims: &serde_json::Value) -> String {
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some(self.kid.clone());
         let key = EncodingKey::from_rsa_pem(self.private_key_pem.as_bytes())
@@ -68,7 +68,7 @@ impl TestKeypair {
     }
 }
 
-async fn start_jwks_server(keypair: &TestKeypair) -> SocketAddr {
+pub(crate) async fn start_jwks_server(keypair: &TestKeypair) -> SocketAddr {
     let jwks_body = keypair.jwks_json();
     let app = Router::new().route(
         "/.well-known/jwks.json",
