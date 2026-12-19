@@ -88,16 +88,43 @@ scripts/verify-bsr-generated.sh
 
 ```bash
 # Start with a config file
-cargo run --release -p ntgw-app -- --config configs/ntgw.yaml
+cargo run --release -p ntgw-app -- --config configs/dataplane/config.yaml
 ```
+
+## Admin API
+
+The admin API listens on `admin_addr`. Management routes (`/v1/*`) require a
+bearer token (`Authorization: Bearer <token>`) when `admin_auth` is configured,
+while `/livez`, `/readyz`, and `/metrics` stay unauthenticated.
+
+```yaml
+admin_addr: "0.0.0.0:19080"
+admin_auth:
+  bearer_token: ""
+  bearer_token_file: "/etc/nantian-gw/admin/bearer-token"
+```
+
+Authentication notes:
+
+- Set `admin_auth.bearer_token` or point `admin_auth.bearer_token_file` at a file
+  containing the token. If both are set, the token file takes precedence.
+- A non-loopback `admin_addr` requires bearer authentication; startup fails if
+  neither token source is configured. Loopback binds may omit auth and log a
+  warning.
+- Startup fails when the configured token file is missing, empty, unreadable, or
+  not valid UTF-8.
+- Token file changes are picked up without restart. If a reload fails after a
+  token was loaded successfully, the last known good token remains active and a
+  warning is logged. If no token has ever loaded, protected routes return `503`;
+  missing or invalid credentials return `401`.
 
 ## Access Logging
 
 Text-mode access logs support both the existing `%TOKEN%` placeholders and
-Nginx-style variables in the same `accessLog.format` string.
+Nginx-style variables in the same `access_log.format` string.
 
 ```yaml
-accessLog:
+access_log:
   enabled: true
   path: "stdout"
   mode: "text"
@@ -112,7 +139,7 @@ Supported text-template forms:
 
 Notes:
 
-- `accessLog.mode: json` keeps the stable structured JSON output and does not use `accessLog.format`
+- `access_log.mode: json` keeps the stable structured JSON output and does not use `access_log.format`
 - `$http_*` captures only the named request headers needed by the effective text template
 - TCP, UDP, and TLS passthrough access logs share the same template engine; unsupported HTTP-only variables render as `-`
 - Route annotations can still override `enabled`, `format`, `mode`, and `sample-rate`, but not the local output path
