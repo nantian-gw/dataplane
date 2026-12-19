@@ -345,24 +345,35 @@ fn record_dropped_external_auth_header(name: &str) {
         header = name,
         "dropping forbidden ExternalAuth response header before forwarding upstream"
     );
-    let counter = dropped_external_auth_headers_counter();
-    counter.with_label_values(&[name]).inc();
+    if let Some(counter) = dropped_external_auth_headers_counter() {
+        counter.with_label_values(&[name]).inc();
+    }
 }
 
-fn dropped_external_auth_headers_counter() -> &'static prometheus::IntCounterVec {
-    static COUNTER: std::sync::OnceLock<prometheus::IntCounterVec> = std::sync::OnceLock::new();
-    COUNTER.get_or_init(|| {
-        let counter = prometheus::IntCounterVec::new(
+fn dropped_external_auth_headers_counter() -> Option<&'static prometheus::IntCounterVec> {
+    static COUNTER: std::sync::OnceLock<Option<prometheus::IntCounterVec>> =
+        std::sync::OnceLock::new();
+    COUNTER
+        .get_or_init(|| match prometheus::IntCounterVec::new(
             prometheus::Opts::new(
                 "nantian_gw_external_auth_response_headers_dropped_total",
                 "ExternalAuth response headers dropped before forwarding to the upstream request",
             ),
             &["header"],
-        )
-        .expect("valid external auth header drop counter");
-        let _ = prometheus::default_registry().register(Box::new(counter.clone()));
-        counter
-    })
+        ) {
+            Ok(counter) => {
+                let _ = prometheus::default_registry().register(Box::new(counter.clone()));
+                Some(counter)
+            }
+            Err(error) => {
+                warn!(
+                    %error,
+                    "failed to create ExternalAuth response header drop counter"
+                );
+                None
+            }
+        })
+        .as_ref()
 }
 
 struct AuthResponse {
