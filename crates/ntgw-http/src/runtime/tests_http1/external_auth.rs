@@ -1378,3 +1378,458 @@ fn external_auth_with_backend_tls_and_session_persistence_combo_snapshot() {
     assert!(auth_policy.session_persistence.is_none());
     assert!(auth_policy.load_balancing.is_none());
 }
+
+fn configure_external_auth_backend_tls(
+    snapshot: &ntgw_ir::SharedSnapshot,
+    protocol: &str,
+    validation: ntgw_ir::BackendTlsValidation,
+) {
+    let mut snap = (**snapshot.load()).clone();
+    snap.backends[1].protocol = protocol.to_string();
+    let auth_name = format!("default/{}", snap.backends[1].name);
+    snap.backend_policies.insert(
+        auth_name,
+        ntgw_ir::BackendPolicy {
+            tls_validation: Some(validation),
+            ..ntgw_ir::BackendPolicy::default()
+        },
+    );
+    snap.rebuild_runtime_indexes();
+    snapshot.store(Arc::new(snap));
+}
+
+fn backend_tls_validation_fixture(
+    hostname: &str,
+    ca_pems: Vec<String>,
+    subject_alt_names: Vec<ntgw_ir::BackendSubjectAltName>,
+) -> ntgw_ir::BackendTlsValidation {
+    ntgw_ir::BackendTlsValidation {
+        hostname: hostname.to_string(),
+        use_system_ca_certificates: false,
+        ca_pems,
+        subject_alt_names,
+        min_version: String::new(),
+        max_version: String::new(),
+    }
+}
+
+fn external_auth_test_tls_acceptor() -> pingora::tls::ssl::SslAcceptor {
+    let mut builder =
+        pingora::tls::ssl::SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).expect("acceptor");
+    let cert = pingora::tls::x509::X509::from_pem(VALID_SERVER_CERT_PEM.as_bytes()).expect("cert");
+    let key = pingora::tls::pkey::PKey::private_key_from_pem(VALID_SERVER_KEY_PEM.as_bytes())
+        .expect("key");
+    builder.set_certificate(&cert).expect("set cert");
+    builder.set_private_key(&key).expect("set key");
+    builder.build()
+}
+
+async fn accept_external_auth_tls(
+    listener: &TcpListener,
+) -> anyhow::Result<SslStream<TcpStream>> {
+    let (tcp, _) = timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .context("tls accept timeout")??;
+    let acceptor = external_auth_test_tls_acceptor();
+    let ssl = pingora::tls::ext::ssl_from_acceptor(&acceptor)
+        .map_err(|error| anyhow::anyhow!("ssl from acceptor: {error}"))?;
+    let mut stream = SslStream::new(ssl, tcp)
+        .map_err(|error| anyhow::anyhow!("ssl stream: {error}"))?;
+    Pin::new(&mut stream)
+        .accept()
+        .await
+        .map_err(|error| anyhow::anyhow!("tls accept: {error}"))?;
+    Ok(stream)
+}
+
+async fn read_external_auth_tls_headers<S: tokio::io::AsyncRead + Unpin>(
+    stream: &mut S,
+) -> anyhow::Result<String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 512];
+    loop {
+        let read = timeout(Duration::from_secs(2), stream.read(&mut chunk))
+            .await
+            .context("tls header read timeout")??;
+        anyhow::ensure!(read > 0, "tls connection closed before headers");
+        buf.extend_from_slice(&chunk[..read]);
+        if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+            return Ok(String::from_utf8(buf)?);
+        }
+    }
+}
+
+fn spawn_grpc_auth_tls_server(
+    port: u16,
+    response: Result<CheckResponse, TonicStatus>,
+) -> tokio::sync::mpsc::Receiver<CheckRequest> {
+    let (observed_tx, observed_rx) = tokio::sync::mpsc::channel(1);
+    let service = TestGrpcAuth {
+        response,
+        observed: observed_tx,
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let identity = tonic::transport::Identity::from_pem(
+        VALID_SERVER_CERT_PEM.as_bytes(),
+        VALID_SERVER_KEY_PEM.as_bytes(),
+    );
+    let tls = tonic::transport::ServerTlsConfig::new().identity(identity);
+    tokio::spawn(async move {
+        TonicServer::builder()
+            .tls_config(tls)
+            .expect("tonic tls config")
+            .add_service(AuthorizationServer::new(service))
+            .serve(addr)
+            .await
+            .expect("grpc tls auth server");
+    });
+    observed_rx
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_auth_http_tls_validates_backend_certificate_and_uses_policy_hostname() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener.local_addr().expect("backend addr").port();
+    let auth_listener = TcpListener::bind("127.0.0.1:0").await.expect("auth bind");
+    let auth_port = auth_listener.local_addr().expect("auth addr").port();
+    let gateway_port = free_tcp_port();
+    let snapshot = external_auth_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        auth_port as u32,
+        vec!["authorization"],
+        Vec::new(),
+    );
+    configure_external_auth_backend_tls(
+        &snapshot,
+        "HTTPS",
+        backend_tls_validation_fixture(
+            "orders.backend.svc",
+            vec![VALID_SERVER_CERT_PEM.to_string()],
+            Vec::new(),
+        ),
+    );
+    let runtime = RuntimeOptions {
+        enable_ipv6: false,
+        ..RuntimeOptions::default()
+    };
+    let plan = build_listener_plan(&snapshot.load(), &runtime, None).expect("plan");
+    let server = start_server(
+        plan,
+        snapshot,
+        runtime,
+        AccessLogOptions {
+            enabled: false,
+            ..AccessLogOptions::default()
+        },
+        SessionPersistenceOptions::build(None, None).expect("session options"),
+        SharedTrafficStats::shared(),
+    )
+    .expect("start server");
+
+    let auth = tokio::spawn(async move {
+        let mut stream = accept_external_auth_tls(&auth_listener).await?;
+        let headers = read_external_auth_tls_headers(&mut stream).await?;
+        assert!(headers.starts_with("GET /auth HTTP/1.1\r\n"), "{headers}");
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("host: orders.backend.svc\r\n"),
+            "{headers}"
+        );
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer ok\r\n"),
+            "{headers}"
+        );
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
+    let backend = tokio::spawn(async move {
+        let (mut stream, _) = timeout(Duration::from_secs(2), backend_listener.accept())
+            .await
+            .context("backend accept timeout")??;
+        let request = read_http_headers(&mut stream).await?;
+        assert!(request.starts_with("GET /protected HTTP/1.1\r\n"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
+
+    wait_for_listener(gateway_port).await;
+    let result = async {
+        let mut client = TcpStream::connect(("127.0.0.1", gateway_port)).await?;
+        client
+            .write_all(
+                b"GET /protected HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer ok\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        let response = read_http_response(&mut client).await?;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.ends_with("\r\n\r\nok"));
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    stop_server(server);
+    result.expect("client flow");
+    auth.await.expect("auth task").expect("auth result");
+    backend
+        .await
+        .expect("backend task")
+        .expect("backend result");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_auth_http_tls_rejects_untrusted_ca_without_backend() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener.local_addr().expect("backend addr").port();
+    let auth_listener = TcpListener::bind("127.0.0.1:0").await.expect("auth bind");
+    let auth_port = auth_listener.local_addr().expect("auth addr").port();
+    let gateway_port = free_tcp_port();
+    let snapshot = external_auth_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        auth_port as u32,
+        vec!["authorization"],
+        Vec::new(),
+    );
+    configure_external_auth_backend_tls(
+        &snapshot,
+        "HTTPS",
+        backend_tls_validation_fixture(
+            "orders.backend.svc",
+            vec![include_str!("../../../../../testdata/tls/client.crt").to_string()],
+            Vec::new(),
+        ),
+    );
+    let runtime = RuntimeOptions {
+        enable_ipv6: false,
+        ..RuntimeOptions::default()
+    };
+    let plan = build_listener_plan(&snapshot.load(), &runtime, None).expect("plan");
+    let server = start_server(
+        plan,
+        snapshot,
+        runtime,
+        AccessLogOptions {
+            enabled: false,
+            ..AccessLogOptions::default()
+        },
+        SessionPersistenceOptions::build(None, None).expect("session options"),
+        SharedTrafficStats::shared(),
+    )
+    .expect("start server");
+
+    let auth = tokio::spawn(async move {
+        let _ = accept_external_auth_tls(&auth_listener).await;
+        Ok::<(), anyhow::Error>(())
+    });
+    let backend = tokio::spawn(async move {
+        timeout(Duration::from_millis(250), backend_listener.accept())
+            .await
+            .expect_err("auth TLS failure should not reach backend");
+        Ok::<(), anyhow::Error>(())
+    });
+
+    wait_for_listener(gateway_port).await;
+    let result = async {
+        let mut client = TcpStream::connect(("127.0.0.1", gateway_port)).await?;
+        client
+            .write_all(
+                b"GET /protected HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer ok\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        let response = read_http_response(&mut client).await?;
+        assert!(response.starts_with("HTTP/1.1 500"), "{response}");
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    stop_server(server);
+    result.expect("client flow");
+    auth.abort();
+    backend
+        .await
+        .expect("backend task")
+        .expect("backend result");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_auth_http_tls_rejects_wrong_hostname_without_backend() {
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener.local_addr().expect("backend addr").port();
+    let auth_listener = TcpListener::bind("127.0.0.1:0").await.expect("auth bind");
+    let auth_port = auth_listener.local_addr().expect("auth addr").port();
+    let gateway_port = free_tcp_port();
+    let snapshot = external_auth_http_snapshot(
+        gateway_port,
+        backend_port as u32,
+        auth_port as u32,
+        vec!["authorization"],
+        Vec::new(),
+    );
+    configure_external_auth_backend_tls(
+        &snapshot,
+        "HTTPS",
+        backend_tls_validation_fixture(
+            "wrong.host.example",
+            vec![VALID_SERVER_CERT_PEM.to_string()],
+            Vec::new(),
+        ),
+    );
+    let runtime = RuntimeOptions {
+        enable_ipv6: false,
+        ..RuntimeOptions::default()
+    };
+    let plan = build_listener_plan(&snapshot.load(), &runtime, None).expect("plan");
+    let server = start_server(
+        plan,
+        snapshot,
+        runtime,
+        AccessLogOptions {
+            enabled: false,
+            ..AccessLogOptions::default()
+        },
+        SessionPersistenceOptions::build(None, None).expect("session options"),
+        SharedTrafficStats::shared(),
+    )
+    .expect("start server");
+
+    let auth = tokio::spawn(async move {
+        let _ = accept_external_auth_tls(&auth_listener).await;
+        Ok::<(), anyhow::Error>(())
+    });
+    let backend = tokio::spawn(async move {
+        timeout(Duration::from_millis(250), backend_listener.accept())
+            .await
+            .expect_err("auth TLS failure should not reach backend");
+        Ok::<(), anyhow::Error>(())
+    });
+
+    wait_for_listener(gateway_port).await;
+    let result = async {
+        let mut client = TcpStream::connect(("127.0.0.1", gateway_port)).await?;
+        client
+            .write_all(
+                b"GET /protected HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer ok\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        let response = read_http_response(&mut client).await?;
+        assert!(response.starts_with("HTTP/1.1 500"), "{response}");
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    stop_server(server);
+    result.expect("client flow");
+    auth.abort();
+    backend
+        .await
+        .expect("backend task")
+        .expect("backend result");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_auth_grpc_tls_validates_backend_certificate() {
+    let _grpc_auth_lock = GRPC_AUTH_TEST_LOCK.lock().await;
+    install_rustls_provider();
+    let backend_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("backend bind");
+    let backend_port = backend_listener.local_addr().expect("backend addr").port();
+    let auth_port = free_tcp_port();
+    let gateway_port = free_tcp_port();
+    let snapshot = external_auth_grpc_snapshot(
+        gateway_port,
+        backend_port as u32,
+        auth_port as u32,
+        vec!["authorization"],
+    );
+    configure_external_auth_backend_tls(
+        &snapshot,
+        "GRPCS",
+        backend_tls_validation_fixture(
+            "orders.backend.svc",
+            vec![VALID_SERVER_CERT_PEM.to_string()],
+            Vec::new(),
+        ),
+    );
+    let runtime = RuntimeOptions {
+        enable_ipv6: false,
+        ..RuntimeOptions::default()
+    };
+    let plan = build_listener_plan(&snapshot.load(), &runtime, None).expect("plan");
+    let server = start_server(
+        plan,
+        snapshot,
+        runtime,
+        AccessLogOptions {
+            enabled: false,
+            ..AccessLogOptions::default()
+        },
+        SessionPersistenceOptions::build(None, None).expect("session options"),
+        SharedTrafficStats::shared(),
+    )
+    .expect("start server");
+
+    let mut observed_auth = spawn_grpc_auth_tls_server(auth_port, Ok(grpc_allow_response()));
+    let backend = tokio::spawn(async move {
+        let (mut stream, _) = timeout(Duration::from_secs(2), backend_listener.accept())
+            .await
+            .context("backend accept timeout")??;
+        let request = read_http_headers(&mut stream).await?;
+        assert!(request.starts_with("GET /protected HTTP/1.1\r\n"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    });
+
+    wait_for_listener(gateway_port).await;
+    let result = async {
+        let mut client = TcpStream::connect(("127.0.0.1", gateway_port)).await?;
+        client
+            .write_all(
+                b"GET /protected HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer ok\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        let response = read_http_response(&mut client).await?;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.ends_with("\r\n\r\nok"));
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    stop_server(server);
+    result.expect("client flow");
+    let check = timeout(Duration::from_secs(2), observed_auth.recv())
+        .await
+        .expect("auth request timeout")
+        .expect("auth request");
+    let http = check
+        .attributes
+        .expect("attributes")
+        .request
+        .expect("request")
+        .http
+        .expect("http request");
+    assert_eq!(http.headers.get("authorization").map(String::as_str), Some("Bearer ok"));
+    backend
+        .await
+        .expect("backend task")
+        .expect("backend result");
+}

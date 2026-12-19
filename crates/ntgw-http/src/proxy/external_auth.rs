@@ -1,23 +1,79 @@
-use std::{collections::BTreeMap, collections::BTreeSet, collections::HashMap, str};
+use std::{collections::BTreeMap, collections::BTreeSet, collections::HashMap, pin::Pin, str};
 
 use bytes::{Bytes, BytesMut};
 use http::header::{AUTHORIZATION, CONTENT_LENGTH, HOST, HeaderName};
-use ntgw_ir::{BackendEndpoint, ExternalAuthFilter, Filter};
+use ntgw_ir::{BackendEndpoint, BackendTlsValidation, ExternalAuthFilter, Filter};
 use ntgw_proto::envoy::service::auth::v3::{
     AttributeContext, CheckRequest, DeniedHttpResponse, attribute_context,
     authorization_client::AuthorizationClient, check_response,
 };
 use pingora::http::{RequestHeader, ResponseHeader};
+use pingora::protocols::tls::{HandshakeCompleteHook, SslStream};
+use pingora::tls::{
+    ext::add_host,
+    ssl::{SslConnector, SslMethod, SslRef, SslVerifyMode},
+    x509::store::X509StoreBuilder,
+};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
 };
-use tonic::transport::Channel;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use tracing::warn;
+
+use super::backend::{
+    backend_tls_sni_name_for_backend, is_tls_backend_protocol, resolve_backend_tls_validation,
+    validate_backend_tls_handshake_hook_result,
+};
+use super::cache::CachedBackendTlsValidation;
 
 pub(crate) enum ExternalAuthDecision {
     Allow(BTreeMap<String, Vec<String>>),
     Deny(Box<ResponseHeader>, Bytes),
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ExternalAuthTlsConfig {
+    pub(crate) enabled: bool,
+    pub(crate) hostname: Option<String>,
+    pub(crate) validation: Option<BackendTlsValidation>,
+    cached: Option<CachedBackendTlsValidation>,
+}
+
+impl ExternalAuthTlsConfig {
+    fn host_header(&self) -> &str {
+        self.hostname.as_deref().unwrap_or("external-auth")
+    }
+}
+
+pub(crate) fn resolve_external_auth_tls(
+    backend_name: &str,
+    protocol: Option<&str>,
+    validation: Option<&BackendTlsValidation>,
+) -> pingora::Result<ExternalAuthTlsConfig> {
+    if !is_tls_backend_protocol(protocol) && validation.is_none() {
+        return Ok(ExternalAuthTlsConfig::default());
+    }
+
+    let cached = resolve_backend_tls_validation(validation).map_err(|error| {
+        external_auth_tls_error(format!(
+            "external auth backend TLS validation is not supported: {error}"
+        ))
+    })?;
+    let hostname = backend_tls_sni_name_for_backend(backend_name, validation)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| {
+            external_auth_tls_error(
+                "external auth backend TLS requires a hostname for SNI and certificate verification",
+            )
+        })?;
+
+    Ok(ExternalAuthTlsConfig {
+        enabled: true,
+        hostname: Some(hostname),
+        validation: validation.cloned(),
+        cached,
+    })
 }
 
 pub(crate) fn external_auth_filter(filters: &[Filter]) -> Option<&ExternalAuthFilter> {
@@ -31,27 +87,37 @@ pub(crate) async fn run_external_auth(
     auth: &ExternalAuthFilter,
     endpoint: &BackendEndpoint,
     body: Option<&Bytes>,
+    tls: &ExternalAuthTlsConfig,
 ) -> pingora::Result<ExternalAuthDecision> {
     if auth.protocol.eq_ignore_ascii_case("GRPC") {
-        return run_grpc_external_auth(request, auth, endpoint, body).await;
+        return run_grpc_external_auth(request, auth, endpoint, body, tls).await;
     }
 
-    warn!(
-        address = %endpoint.address,
-        port = endpoint.port,
-        "external auth is using plaintext TCP without TLS — authentication tokens may be exposed; configure TLS for the auth backend"
-    );
-
     let address = format!("{}:{}", endpoint.address, endpoint.port);
-    let mut stream = TcpStream::connect(address)
+    let tcp = TcpStream::connect(address)
         .await
         .map_err(external_auth_error)?;
-    let request = build_auth_request(request, auth, body)?;
-    stream
-        .write_all(&request)
-        .await
-        .map_err(external_auth_error)?;
-    let response = read_auth_response(&mut stream).await?;
+    let request = build_auth_request(request, auth, body, tls.host_header())?;
+    let response = if tls.enabled {
+        let mut stream = connect_external_auth_tls(tcp, tls).await?;
+        stream
+            .write_all(&request)
+            .await
+            .map_err(external_auth_error)?;
+        read_auth_response(&mut stream).await?
+    } else {
+        warn!(
+            address = %endpoint.address,
+            port = endpoint.port,
+            "external auth is using plaintext TCP without TLS — authentication tokens may be exposed; configure TLS for the auth backend"
+        );
+        let mut stream = tcp;
+        stream
+            .write_all(&request)
+            .await
+            .map_err(external_auth_error)?;
+        read_auth_response(&mut stream).await?
+    };
     if (200..=299).contains(&response.status) {
         return Ok(ExternalAuthDecision::Allow(allowed_response_headers(
             &response.headers,
@@ -67,10 +133,122 @@ pub(crate) async fn run_external_auth(
     ))
 }
 
+async fn connect_external_auth_tls(
+    tcp: TcpStream,
+    tls: &ExternalAuthTlsConfig,
+) -> pingora::Result<SslStream<TcpStream>> {
+    let hostname = tls.hostname.as_deref().ok_or_else(|| {
+        external_auth_tls_error(
+            "external auth backend TLS requires a hostname for SNI and certificate verification",
+        )
+    })?;
+    let connector = SslConnector::builder(SslMethod::tls()).map_err(|error| {
+        external_auth_tls_error(format!(
+            "failed to build external auth TLS connector: {error}"
+        ))
+    })?;
+    let mut config_store = None;
+    if let Some(cached) = &tls.cached
+        && let Some(ca_certificates) = &cached.ca_certificates
+    {
+        let mut store = X509StoreBuilder::new().map_err(|error| {
+            external_auth_tls_error(format!(
+                "failed to build external auth TLS CA store: {error}"
+            ))
+        })?;
+        for certificate in ca_certificates.iter() {
+            store.add_cert(certificate.clone()).map_err(|error| {
+                external_auth_tls_error(format!(
+                    "failed to add external auth TLS CA certificate: {error}"
+                ))
+            })?;
+        }
+        config_store = Some(store.build());
+    }
+
+    let mut config = connector.build().configure().map_err(|error| {
+        external_auth_tls_error(format!(
+            "failed to configure external auth TLS connection: {error}"
+        ))
+    })?;
+    if let Some(store) = config_store {
+        config.set_verify_cert_store(store).map_err(|error| {
+            external_auth_tls_error(format!(
+                "failed to install external auth TLS CA store: {error}"
+            ))
+        })?;
+    }
+    config.set_verify(SslVerifyMode::PEER);
+    config.set_verify_hostname(false);
+    match &tls.cached {
+        Some(cached) => {
+            if cached.verify_hostname {
+                add_host(config.param_mut(), hostname).map_err(|error| {
+                    external_auth_tls_error(format!(
+                        "invalid external auth TLS hostname {hostname}: {error}"
+                    ))
+                })?;
+                if let Some(alternative_cn) = cached
+                    .alternative_cn
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
+                {
+                    add_host(config.param_mut(), alternative_cn).map_err(|error| {
+                        external_auth_tls_error(format!(
+                            "invalid external auth TLS alternative hostname {alternative_cn}: {error}"
+                        ))
+                    })?;
+                }
+            }
+        }
+        None => {
+            add_host(config.param_mut(), hostname).map_err(|error| {
+                external_auth_tls_error(format!(
+                    "invalid external auth TLS hostname {hostname}: {error}"
+                ))
+            })?;
+        }
+    }
+
+    let ssl = config.into_ssl(hostname).map_err(|error| {
+        external_auth_tls_error(format!(
+            "failed to create external auth TLS session: {error}"
+        ))
+    })?;
+    let mut stream = SslStream::new(ssl, tcp).map_err(|error| {
+        external_auth_tls_error(format!(
+            "failed to create external auth TLS stream: {error}"
+        ))
+    })?;
+    Pin::new(&mut stream).connect().await.map_err(|error| {
+        external_auth_tls_error(format!("external auth TLS handshake failed: {error}"))
+    })?;
+
+    if let Some(cached) = &tls.cached
+        && let Some(hook) = cached.subject_alt_name_validation_hook.as_ref()
+    {
+        validate_external_auth_tls_hook(Some(hook), stream.ssl())?;
+    }
+
+    Ok(stream)
+}
+
+fn validate_external_auth_tls_hook(
+    hook: Option<&HandshakeCompleteHook>,
+    ssl: &SslRef,
+) -> pingora::Result<()> {
+    validate_backend_tls_handshake_hook_result(hook, ssl).map_err(|error| {
+        external_auth_tls_error(format!(
+            "external auth TLS certificate validation failed: {error}"
+        ))
+    })
+}
+
 fn build_auth_request(
     request: &RequestHeader,
     auth: &ExternalAuthFilter,
     body: Option<&Bytes>,
+    host: &str,
 ) -> pingora::Result<Vec<u8>> {
     let body = body.map(Bytes::as_ref).unwrap_or_default();
     let path = if auth.http.path.is_empty() {
@@ -79,7 +257,7 @@ fn build_auth_request(
         auth.http.path.as_str()
     };
     let mut out = format!("{} {path} HTTP/1.1\r\n", request.method.as_str());
-    out.push_str("Host: external-auth\r\n");
+    out.push_str(&format!("Host: {host}\r\n"));
     out.push_str("Connection: close\r\n");
     out.push_str(&format!("Content-Length: {}\r\n", body.len()));
     write_request_header_values(&mut out, request, &AUTHORIZATION);
@@ -103,10 +281,25 @@ async fn run_grpc_external_auth(
     auth: &ExternalAuthFilter,
     endpoint: &BackendEndpoint,
     body: Option<&Bytes>,
+    tls: &ExternalAuthTlsConfig,
 ) -> pingora::Result<ExternalAuthDecision> {
-    let address = format!("http://{}:{}", endpoint.address, endpoint.port);
-    let channel = Channel::from_shared(address)
-        .map_err(|error| grpc_external_auth_protocol_error(error.to_string()))?
+    let scheme = if tls.enabled { "https" } else { "http" };
+    if !tls.enabled {
+        warn!(
+            address = %endpoint.address,
+            port = endpoint.port,
+            "external auth is using plaintext gRPC without TLS — authentication tokens may be exposed; configure TLS for the auth backend"
+        );
+    }
+    let address = format!("{scheme}://{}:{}", endpoint.address, endpoint.port);
+    let mut endpoint = Channel::from_shared(address)
+        .map_err(|error| grpc_external_auth_protocol_error(error.to_string()))?;
+    if tls.enabled {
+        endpoint = endpoint
+            .tls_config(grpc_client_tls_config(tls)?)
+            .map_err(|error| grpc_external_auth_protocol_error(error.to_string()))?;
+    }
+    let channel = endpoint
         .connect()
         .await
         .map_err(grpc_external_auth_transport_error)?;
@@ -142,6 +335,46 @@ async fn run_grpc_external_auth(
             "ext_authz response missing HTTP decision",
         )),
     }
+}
+
+fn grpc_client_tls_config(tls: &ExternalAuthTlsConfig) -> pingora::Result<ClientTlsConfig> {
+    let hostname = tls.hostname.as_deref().ok_or_else(|| {
+        grpc_external_auth_protocol_error(
+            "external auth backend TLS requires a hostname for SNI and certificate verification",
+        )
+    })?;
+
+    if let Some(validation) = &tls.validation
+        && !validation.subject_alt_names.is_empty()
+    {
+        return Err(grpc_external_auth_protocol_error(
+            "external auth gRPC backend TLS subjectAltNames validation is not supported",
+        ));
+    }
+
+    let mut config = ClientTlsConfig::new().domain_name(hostname);
+    let use_system_ca = tls
+        .validation
+        .as_ref()
+        .is_none_or(|validation| validation.use_system_ca_certificates);
+    if use_system_ca {
+        config = config.with_native_roots();
+    } else {
+        let ca_pems = tls
+            .validation
+            .as_ref()
+            .map(|validation| validation.ca_pems.as_slice())
+            .unwrap_or_default();
+        if ca_pems.is_empty() {
+            return Err(grpc_external_auth_protocol_error(
+                "external auth gRPC backend TLS requires a custom CA bundle when system CAs are disabled",
+            ));
+        }
+        for pem in ca_pems {
+            config = config.ca_certificate(Certificate::from_pem(pem));
+        }
+    }
+    Ok(config)
 }
 
 fn build_grpc_attribute_context(
@@ -300,7 +533,10 @@ struct AuthResponse {
     body: BytesMut,
 }
 
-async fn read_auth_response(stream: &mut TcpStream) -> pingora::Result<AuthResponse> {
+async fn read_auth_response<S>(stream: &mut S) -> pingora::Result<AuthResponse>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut raw = BytesMut::new();
     loop {
         let mut byte = [0u8; 1];
@@ -354,6 +590,10 @@ fn external_auth_error(error: std::io::Error) -> Box<pingora::Error> {
         "external auth HTTP request failed",
         error,
     )
+}
+
+fn external_auth_tls_error(message: impl Into<String>) -> Box<pingora::Error> {
+    pingora::Error::explain(pingora::ErrorType::HTTPStatus(502), message.into())
 }
 
 fn grpc_external_auth_transport_error(error: tonic::transport::Error) -> Box<pingora::Error> {

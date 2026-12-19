@@ -17,7 +17,7 @@ use pingora::{
 };
 use pingora_cache::NoCacheReason;
 use pingora_cache::cache_control::CacheControl;
-use tracing::error;
+use tracing::{error, warn};
 
 pub use self::backend::UpstreamTuningOptions;
 use crate::cache::CacheManager;
@@ -75,7 +75,7 @@ pub use self::downstream_tls::DownstreamTlsInfo;
 use self::downstream_tls::{downstream_tls_client_certificate_present, downstream_tls_server_name};
 use self::external_auth::{
     ExternalAuthDecision, apply_external_auth_response_headers, external_auth_filter,
-    run_external_auth,
+    resolve_external_auth_tls, run_external_auth,
 };
 use self::logging::observe_completed_request;
 pub(crate) use self::request::{

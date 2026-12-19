@@ -127,19 +127,42 @@ async fn handle_external_auth(
         return Ok(false);
     };
 
-    let endpoint = {
+    let selection = {
         let current = ctx.cached_snapshot(proxy);
         current
             .select_backend_ref(&auth.backend_ref)
-            .map(|(endpoint, _)| endpoint)
+            .map(|(endpoint, backend_name)| {
+                let protocol = current.backend_protocol(&backend_name);
+                let validation = current
+                    .backend_policy(&backend_name)
+                    .and_then(|policy| policy.tls_validation.as_ref());
+                let tls = resolve_external_auth_tls(&backend_name, protocol, validation);
+                (endpoint, backend_name, tls)
+            })
     };
-    let Some(endpoint) = endpoint else {
-        cache_selected_http_route_context(ctx, &proxy.access_log, route);
-        ctx.status = 500;
-        assign_ctx_string(&mut ctx.response_flags, "EA");
-        record_request_span(ctx);
-        session.respond_error(500).await?;
-        return Ok(true);
+    let (endpoint, tls) = match selection {
+        Some((endpoint, _, Ok(tls))) => (endpoint, tls),
+        Some((_, backend_name, Err(error))) => {
+            warn!(
+                backend = %backend_name,
+                error = %error,
+                "external auth backend TLS configuration is invalid"
+            );
+            cache_selected_http_route_context(ctx, &proxy.access_log, route);
+            ctx.status = 500;
+            assign_ctx_string(&mut ctx.response_flags, "EA");
+            record_request_span(ctx);
+            session.respond_error(500).await?;
+            return Ok(true);
+        }
+        None => {
+            cache_selected_http_route_context(ctx, &proxy.access_log, route);
+            ctx.status = 500;
+            assign_ctx_string(&mut ctx.response_flags, "EA");
+            record_request_span(ctx);
+            session.respond_error(500).await?;
+            return Ok(true);
+        }
     };
 
     // forwardBody: read downstream body for auth, buffered in Upstream's
@@ -182,7 +205,7 @@ async fn handle_external_auth(
     } else {
         None
     };
-    match run_external_auth(session.req_header(), auth, &endpoint, body.as_ref()).await {
+    match run_external_auth(session.req_header(), auth, &endpoint, body.as_ref(), &tls).await {
         Ok(ExternalAuthDecision::Allow(headers)) => {
             ctx.external_auth_response_headers = headers;
         }

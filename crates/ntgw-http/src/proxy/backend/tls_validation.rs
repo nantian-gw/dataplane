@@ -299,6 +299,29 @@ struct BackendTlsSubjectAltNameValidationFailure {
     message: String,
 }
 
+pub(crate) fn validate_backend_tls_handshake_hook_result(
+    hook: Option<&pingora::protocols::tls::HandshakeCompleteHook>,
+    ssl: &pingora::tls::ssl::SslRef,
+) -> pingora::Result<()> {
+    let Some(hook) = hook else {
+        return Ok(());
+    };
+
+    let Some(extension) = hook(ssl) else {
+        return Ok(());
+    };
+
+    if let Some(failure) = extension.downcast_ref::<BackendTlsSubjectAltNameValidationFailure>() {
+        return Err(invalid_backend_tls_subject_alt_name(
+            failure.message.clone(),
+        ));
+    }
+
+    Err(invalid_backend_tls_subject_alt_name(
+        "backend TLS handshake hook rejected the peer certificate",
+    ))
+}
+
 pub(crate) fn validate_backend_tls_subject_alt_name_result(
     peer: &HttpPeer,
     digest: Option<&pingora::protocols::Digest>,
